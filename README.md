@@ -1,0 +1,109 @@
+# ContainerPack · 集装箱 3D 装柜仿真桌面工具
+
+> **Offline 3D Container Loading & Palletizing Simulator** — Free, open-source, zero-install Windows desktop app built with Electron + Three.js + pure JS packing engine.
+
+把一份多规格货物清单快速算成可落地的 3D 装柜方案：自动计算**箱数最多**与**体积利用率最高**两套最优方案、支持**真实纸箱打托与一键托盘化**、严格校验**载重（VGM）/ 过门 / 堆叠 / 重货铺底**，支持**外贸装箱单智能导入 Agent**（本地交叉验算 + 可选大模型 API 兜底），并可导出**带底色的装柜清单 Excel** 与**单文件离线 HTML 报告**。
+
+![3D 装柜预览](docs/preview/carton-3d.png)
+![托盘与 3D 方向标注](docs/preview/pallet-3d.png)
+
+---
+
+## 核心功能 / Key Features
+
+- **多规格自动 3D 装柜优化**：支持数十种不同尺寸规格混装，纯 JS 空间切分 + 整块装载引擎，同时给出**「装箱数最多」**与**「体积利用率最高」**双标准最优方案，一键切换对比；支持多柜自动拆分。
+- **真实纸箱打托 + 一键托盘化**：
+  - 托盘尺寸（长/宽/高/自重）与托上层数均可自由填写，按纸箱真实尺寸自动排布每托箱数（3D 逐箱渲染，不拉伸变形）。
+  - 支持**一键全部托盘化**（可按每托箱数自动换算托数，取消托盘时自动还原原始箱数）。
+  - 支持托盘叠放、**托盘与散箱混装开关**，并生成完整的**托盘位置明细表**（层数、X/Y/Z 坐标、摆放方向、单托重）。
+- **仓库实操约束**：
+  - **重物优先放下面**开关（底层优先铺重货 + 严格禁止重压轻 + 低重心择优）。
+  - **设置货物「最后放」**（自动安排在靠柜门位置，最后装柜、最先卸货）。
+  - **严格承重与过门校验**：总重实时对标柜型 `Payload / VGM`，超高/超宽件自动给出翻倒、拆分或换柜建议。
+- **清晰的 3D / 2D 方向文字标注**：箱面与托盘直接标明 **`纵放` / `横放` / `侧放` / `竖放`**，按面真实宽高比生成清晰贴图，避免视觉误差；支持点击规格高亮或「只看此规格」隔离查看。
+- **智能表格导入 Agent（支持任意外贸装箱单）**：
+  - **本地交叉验算 Agent（完全离线、零配置）**：自动跳过「示例/说明」表与公司抬头，扫描表头行；用 `T.G.W ÷ G.W.` 验算锁定真正的箱数列（区分 `CTNS` 与总个数 `QTY`）；用 `CBM` 与箱体尺度交叉验算单位（自动将 `cm / m / inch` 换算为 `mm`）；导入前弹出可视化的列映射与前 6 行实时预览确认窗。
+  - **可选大模型 AI Agent**：内置 OpenAI 兼容接口设置（支持 DeepSeek、通义千问、智谱 GLM、OpenAI、本地 Ollama），仅发送前 16 行表头样本返回结构化列映射，本地代码精准解析全部数字。
+- **离线交付**：导出带规格色块的装柜清单 `.xlsx` 与单文件离线 HTML 装柜报告（0 外链，发给客户/货代双击即看）。
+
+---
+
+## 内置标准柜型 / Standard Containers
+
+| 柜型 | 内尺寸 L×W×H (mm) | 门尺寸 W×H (mm) | 最大总重 (kg) | 箱自重 (kg) | 可载货重 Payload (kg) |
+|---|---|---|---|---|---|
+| 20GP | 5898 × 2352 × 2393 | 2340 × 2280 | 30,480 | 2,200 | 28,280 |
+| 40GP | 12032 × 2352 × 2393 | 2340 × 2280 | 30,480 | 3,800 | 26,680 |
+| 40HQ | 12032 × 2352 × 2698 | 2340 × 2585 | 30,480 | 3,900 | 26,580 |
+| 45HC | 13556 × 2352 × 2698 | 2340 × 2585 | 32,500 | 4,800 | 27,700 |
+
+支持「自定义」任意尺寸与载重。
+
+---
+
+## 快速开始 / Quick Start
+
+### 直接使用（Windows 免安装）
+前往 [Releases](../../releases) 下载便携版压缩包，解压后双击 `ContainerPack-集装箱装柜仿真-1.0.0.exe` 即可使用，无需安装任何运行环境。
+
+### 本地开发与测试
+
+需要 Node.js 20+。
+
+```bash
+# 安装依赖
+npm install
+
+# 启动开发版
+npm start
+
+# 运行引擎核心测试（16 项）
+node test/run.js
+
+# 运行 Excel 智能导入 Agent 与报告测试
+node test/io.test.js
+
+# 运行 Electron 无头端到端验收（15 项含 3D 像素校验）
+npx electron test/acceptance.cjs
+
+# 打包 Windows 免安装便携版 exe
+npm run dist
+```
+
+---
+
+## 目录结构 / Project Structure
+
+```text
+electron/
+  main.cjs            Electron 主进程窗口与生命周期
+  preload.cjs         安全预加载桥（contextIsolation）
+  ipc.cjs             文件选择、Excel/报告落盘、AI 表格识别 IPC
+  excel-write.cjs     基于 exceljs 的带底色 Excel 写入
+  process-guard.cjs   EPIPE / 异常日志保护
+src/
+  index.html          主界面与智能导入 / 一键托盘化 / AI 设置弹窗
+  styles.css          浅色中性风界面样式
+  app.js              前端交互主控
+  core/
+    loader.js         3D 空间切分 + 整块装载引擎、多柜拆分、四约束校验
+    cargo.js          SKU 归一化、真实纸箱打托排布算法
+    containers.js     标准柜型库与 VGM / Payload 口径
+    settings.js       装载规则与默认口径
+    colors.js         基于 uid 的稳定固定色盘
+  io/
+    excel.js          多格式表格解析、模板与装柜清单数据模型
+    import-agent.js   本地数学交叉验算 Agent + 大模型 AI Agent
+    report.js         单文件离线 HTML 报告生成器
+  render/
+    scene3d.js        Three.js 3D 渲染（含真实打托逐箱渲染与箱面方向文字）
+    views2d.js        俯视 / 侧视 2D 工程图渲染
+test/
+  run.js              引擎标尺与多规格/打托/最后放/重货铺底测试
+  io.test.js          Excel 导入容错、外贸装箱单 Agent 与报告测试
+  acceptance.cjs      Electron 端到端自动验收与截图取证
+```
+
+## License
+
+[MIT](./LICENSE)

@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self' 'unsafe-inline'">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ContainerPack 集装箱装柜仿真</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three.module.js", "xlsx": "../node_modules/xlsx/xlsx.mjs" } }
+  </script>
+</head>
+<body>
+  <div id="app">
+    <!-- 左侧参数栏 -->
+    <aside id="sidebar">
+      <section class="card" aria-label="柜型参数">
+        <header class="card-head">
+          <h2>柜型</h2>
+          <select id="container-preset" class="select">
+            <option value="20GP">20GP</option>
+            <option value="40GP">40GP</option>
+            <option value="40HQ">40HQ</option>
+            <option value="45HC">45HC</option>
+            <option value="CUSTOM">自定义</option>
+          </select>
+        </header>
+        <div class="grid-2" id="container-fields">
+          <label>内长(mm)<input id="cf-inner-l" type="number" step="1"></label>
+          <label>内宽(mm)<input id="cf-inner-w" type="number" step="1"></label>
+          <label>内高(mm)<input id="cf-inner-h" type="number" step="1"></label>
+          <label>门宽(mm)<input id="cf-door-w" type="number" step="1"></label>
+          <label>门高(mm)<input id="cf-door-h" type="number" step="1"></label>
+          <label>最大总重(kg)<input id="cf-maxgross" type="number" step="1"></label>
+          <label>箱自重(kg)<input id="cf-tare" type="number" step="1"></label>
+          <label>可载货重(kg)<input id="cf-payload" type="number" step="1"></label>
+        </div>
+        <p id="container-note" class="note-amber" hidden></p>
+      </section>
+
+      <section class="card" aria-label="货物清单">
+        <header class="card-head">
+          <h2>货物清单</h2>
+          <div class="btn-row">
+            <button id="btn-add-row" class="btn-ghost" type="button">+ 加一行</button>
+            <button id="btn-palletize-all" class="btn-ghost" type="button">一键托盘化</button>
+            <button id="btn-import-excel" class="btn-ghost" type="button">导入 Excel</button>
+            <button id="btn-template" class="btn-ghost" type="button">下载模板</button>
+          </div>
+        </header>
+        <div id="sku-list" class="sku-list"></div>
+      </section>
+
+      <section class="card" aria-label="装载规则">
+        <header class="card-head"><h2>规则</h2></header>
+        <div class="rule-row" style="margin-top:0">
+          <label class="check-line"><input type="checkbox" id="st-use-payload" checked> 载重校验</label>
+          <label class="check-line"><input type="checkbox" id="st-mix-pallet" checked> 托盘与散箱混装</label>
+          <label class="check-line"><input type="checkbox" id="st-heavy-bottom" checked> 重物优先放下面</label>
+        </div>
+        <div class="rule-row">
+          <label class="radio-line">择优标准
+            <select id="st-objective" class="select">
+              <option value="count">装箱数最多</option>
+              <option value="volume">体积利用率最高</option>
+            </select>
+          </label>
+          <label class="radio-line">柜门方向
+            <select id="st-door-side" class="select">
+              <option value="right">右（柜门在柜尾）</option>
+              <option value="left">左（柜门在柜头侧）</option>
+            </select>
+          </label>
+        </div>
+        <details class="more-rules">
+          <summary>间隙与预留参数（默认即可）</summary>
+          <div class="grid-2" style="margin-top:8px">
+            <label>件间间隙(mm)<input id="st-gap-part" type="number" step="1"></label>
+            <label>贴壁间隙(mm)<input id="st-gap-wall" type="number" step="1"></label>
+            <label>层间间隙(mm)<input id="st-gap-layer" type="number" step="1"></label>
+            <label>顶部预留(mm)<input id="st-top-reserve" type="number" step="1"></label>
+            <label>门口预留(mm)<input id="st-door-reserve" type="number" step="1"></label>
+            <label>承压面积比<input id="st-bearing" type="number" step="0.05" min="0" max="1"></label>
+          </div>
+        </details>
+        <button id="btn-run" class="btn-primary btn-run-action" type="button">自动计算最优装柜</button>
+      </section>
+    </aside>
+
+    <!-- 右侧主区 -->
+    <main id="main">
+      <div id="toolbar">
+        <div class="toolbar-title">装柜方案</div>
+        <div class="toolbar-actions">
+          <button id="btn-run-top" class="btn-green" type="button">自动计算装柜</button>
+          <button id="btn-ai-config" class="btn-ghost" type="button">AI 设置</button>
+          <button id="btn-help" class="btn-ghost" type="button">使用说明</button>
+          <button id="btn-export-list" class="btn-ghost" type="button">导出装柜清单 Excel</button>
+          <button id="btn-export-report" class="btn-ghost" type="button">导出报告</button>
+        </div>
+      </div>
+
+      <div id="alert-bar" class="alert-bar" hidden></div>
+      <div id="notes-line" class="muted" hidden></div>
+
+      <div id="metrics" class="metrics">
+        <div class="metric">
+          <span class="metric-label">总箱数</span>
+          <span class="metric-value big nowrap" id="m-cartons">0</span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">总托数</span>
+          <span class="metric-value big nowrap" id="m-pallets">0</span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">柜数</span>
+          <span class="metric-value nowrap" id="m-containers">0</span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">货重 / 可载（VGM）</span>
+          <span class="metric-value" id="m-weight">0 / 0 kg</span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">已装体积 / 利用率</span>
+          <span class="metric-value" id="m-volume">—</span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">地面占用率</span>
+          <span class="metric-value nowrap" id="m-floor">—</span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">堆叠高 / 柜内高</span>
+          <span class="metric-value" id="m-stack">—</span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">受限原因</span>
+          <span class="metric-value" id="m-limit">—</span>
+        </div>
+      </div>
+
+      <div id="dual-best" class="dual-best" hidden>
+        <button type="button" id="btn-best-count" class="dual-card">
+          <span class="dual-tag">标准一 · 装箱数最多</span>
+          <span class="dual-main" id="dual-count-main">—</span>
+          <span class="dual-sub" id="dual-count-sub">—</span>
+        </button>
+        <button type="button" id="btn-best-volume" class="dual-card">
+          <span class="dual-tag">标准二 · 体积利用率最高</span>
+          <span class="dual-main" id="dual-volume-main">—</span>
+          <span class="dual-sub" id="dual-volume-sub">—</span>
+        </button>
+      </div>
+
+      <section id="split-panel" class="card" hidden>
+        <header class="card-head">
+          <h2>多柜拆分</h2>
+          <span id="split-summary" class="muted"></span>
+        </header>
+        <div id="split-list" class="split-list"></div>
+        <div id="split-remaining" class="muted" hidden></div>
+      </section>
+
+      <section id="views-card" class="card">
+        <div class="views-toolbar">
+          <div id="cargo-legend" class="cargo-legend"></div>
+          <div class="views-toolbar-right">
+            <label class="check-line"><input type="checkbox" id="sw-orient-label" checked> 方向文字</label>
+            <label class="check-line"><input type="checkbox" id="sw-only"> 只看此规格</label>
+            <button type="button" id="btn-filter-clear" class="btn-ghost chip" disabled>显示全部</button>
+          </div>
+        </div>
+        <div class="tabs" id="view-tabs">
+          <button type="button" class="tab" data-tab="top">俯视</button>
+          <button type="button" class="tab" data-tab="side">侧视</button>
+          <button type="button" class="tab active" data-tab="3d">3D</button>
+        </div>
+        <div id="stage" class="stage">
+          <canvas id="canvas-top" class="view-canvas" hidden></canvas>
+          <canvas id="canvas-side" class="view-canvas" hidden></canvas>
+          <div id="stage3d"></div>
+        </div>
+      </section>
+
+      <section id="pallet-panel" class="card" hidden>
+        <header class="card-head">
+          <h2>托盘位置明细</h2>
+          <span id="pallet-summary" class="muted"></span>
+        </header>
+        <div class="table-wrap">
+          <table id="pallet-table">
+            <thead>
+              <tr>
+                <th>托盘号</th><th>品名</th><th>层数</th><th>每托箱数</th>
+                <th>位置 X, Y, Z (mm)</th><th>方向</th><th>整托尺寸 (mm)</th><th class="num">单托重 (kg)</th>
+              </tr>
+            </thead>
+            <tbody id="pallet-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="compare-card" class="card" hidden>
+        <header class="card-head">
+          <h2>方案对比</h2>
+          <div class="sort-row">
+            <button type="button" class="btn-ghost" data-sort="totalPieces">按箱数</button>
+            <button type="button" class="btn-ghost" data-sort="volumeUse">按利用率</button>
+          </div>
+        </header>
+        <div class="table-wrap">
+          <table id="compare-table">
+            <thead>
+              <tr>
+                <th class="swatch-col"></th><th>#</th><th>策略</th><th>姿态</th>
+                <th>需求箱数</th><th>柜内件数</th><th>层数</th><th>堆叠高</th>
+                <th>利用率</th><th>货重</th><th>受限原因</th><th>校验</th>
+              </tr>
+            </thead>
+            <tbody id="compare-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 一键全部托盘化弹窗 -->
+  <div id="batch-pallet-modal" class="modal" hidden>
+    <div class="modal-mask" data-close-bp></div>
+    <div class="modal-box" style="width:min(480px,92vw)">
+      <header class="modal-head">
+        <h3>一键全部托盘化</h3>
+        <button type="button" class="btn-ghost" data-close-bp>关闭</button>
+      </header>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+        <p class="muted" style="margin:0">将当前清单中所有货物统一设为托盘货，并可统一设置托盘尺寸与托上层数。</p>
+        <div class="btn-row">
+          <button type="button" class="btn-ghost" data-bp-preset="1200,1000,150,25">标准欧/美托 1200×1000</button>
+          <button type="button" class="btn-ghost" data-bp-preset="1100,1100,150,25">日标方托 1100×1100</button>
+        </div>
+        <div class="sku-pallet-grid">
+          <label class="sku-field">托长(mm)<input id="bp-l" type="number" step="1" value="1200"></label>
+          <label class="sku-field">托宽(mm)<input id="bp-w" type="number" step="1" value="1000"></label>
+          <label class="sku-field">托高(mm)<input id="bp-h" type="number" step="1" value="150"></label>
+          <label class="sku-field">托重(kg)<input id="bp-weight" type="number" step="1" value="25"></label>
+          <label class="sku-field">托上层<input id="bp-layers" type="number" step="1" min="0" placeholder="自动"></label>
+        </div>
+        <label class="check-line" style="margin-top:4px">
+          <input type="checkbox" id="bp-convert-qty" checked>
+          按每托箱数自动换算托数（如 50 箱 ÷ 20 箱/托 → 3 托；取消托盘时自动还原箱数）
+        </label>
+      </div>
+      <footer class="modal-foot">
+        <button type="button" id="btn-bp-unpallet" class="btn-ghost">全部取消托盘</button>
+        <button type="button" id="btn-bp-apply" class="btn-green">确认全部托盘化并装柜</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- 使用说明弹窗（文案来自 ui/helpdoc.js） -->
+  <div id="help-modal" class="modal" hidden>
+    <div class="modal-mask" data-close></div>
+    <div class="modal-box">
+      <header class="modal-head">
+        <h3>使用说明</h3>
+        <button type="button" class="btn-ghost" data-close>关闭</button>
+      </header>
+      <div id="help-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- 智能导入确认弹窗（本地交叉验算 Agent + 可选大模型 AI Agent） -->
+  <div id="import-modal" class="modal" hidden>
+    <div class="modal-mask" data-close-import></div>
+    <div class="modal-box modal-wide">
+      <header class="modal-head">
+        <div>
+          <h3 style="margin:0">智能导入确认 <span id="imp-filename" class="muted" style="font-weight:400"></span></h3>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="btn-imp-ai" class="btn-ghost">✨ AI 智能识别</button>
+          <button type="button" class="btn-ghost" data-close-import>取消</button>
+        </div>
+      </header>
+      <div class="modal-body">
+        <div id="imp-trace" class="imp-trace"></div>
+        <div class="imp-bar">
+          <label>工作表<select id="imp-sheet" class="select"></select></label>
+          <label>数据起始行<input id="imp-start-row" type="number" min="1" step="1"></label>
+          <label>尺寸单位
+            <select id="imp-unit" class="select">
+              <option value="mm">mm（毫米，原值）</option>
+              <option value="cm">cm（厘米 ×10 转 mm）</option>
+              <option value="m">m（米 ×1000 转 mm）</option>
+              <option value="in">inch（英寸 ×25.4 转 mm）</option>
+            </select>
+          </label>
+        </div>
+        <div class="imp-section-title">列映射（已自动识别，任意列可手动调整）</div>
+        <div id="imp-map-grid" class="imp-map-grid"></div>
+        <div class="imp-section-title" style="display:flex;justify-content:space-between;align-items:center">
+          <span>解析预览（前 6 条）</span>
+          <span id="imp-summary" class="muted"></span>
+        </div>
+        <div class="table-wrap" style="max-height:190px;overflow-y:auto;border:1px solid var(--border);border-radius:6px">
+          <table>
+            <thead>
+              <tr><th>#</th><th>品名</th><th>长×宽×高 (mm)</th><th class="num">单件重 (kg)</th><th class="num">箱数</th><th>标记</th></tr>
+            </thead>
+            <tbody id="imp-preview-body"></tbody>
+          </table>
+        </div>
+        <div id="imp-errors" class="note-amber" hidden></div>
+      </div>
+      <footer class="modal-foot">
+        <button type="button" class="btn-ghost" data-close-import>取消</button>
+        <button type="button" id="btn-imp-confirm" class="btn-green">确认导入并自动装柜</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- AI 设置弹窗（支持 DeepSeek / 通义千问 / 智谱 / OpenAI / 本地 Ollama） -->
+  <div id="ai-modal" class="modal" hidden>
+    <div class="modal-mask" data-close-ai></div>
+    <div class="modal-box" style="width:min(520px,92vw)">
+      <header class="modal-head">
+        <h3>AI 表格识别设置（可选）</h3>
+        <button type="button" class="btn-ghost" data-close-ai>关闭</button>
+      </header>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:10px">
+        <p class="muted" style="margin:0">不配置也能离线使用「本地交叉验算 Agent」。配置任意 OpenAI 兼容接口后，可在导入弹窗点「AI 智能识别」自动解析极复杂/外语表格（仅发送前 16 行表头样本）。</p>
+        <div class="btn-row">
+          <button type="button" class="btn-ghost" data-ai-preset="deepseek">DeepSeek</button>
+          <button type="button" class="btn-ghost" data-ai-preset="qwen">通义千问</button>
+          <button type="button" class="btn-ghost" data-ai-preset="zhipu">智谱 GLM</button>
+          <button type="button" class="btn-ghost" data-ai-preset="ollama">本地 Ollama</button>
+        </div>
+        <label>API 地址（Base URL）<input id="ai-base" type="text" class="text-inp" placeholder="https://api.deepseek.com/v1"></label>
+        <label>API Key<input id="ai-key" type="password" class="text-inp" placeholder="sk-...（仅保存在本机）"></label>
+        <label>模型名（Model）<input id="ai-model" type="text" class="text-inp" placeholder="deepseek-chat"></label>
+      </div>
+      <footer class="modal-foot">
+        <button type="button" id="btn-ai-clear" class="btn-ghost">清空</button>
+        <button type="button" id="btn-ai-save" class="btn-green">保存设置</button>
+      </footer>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

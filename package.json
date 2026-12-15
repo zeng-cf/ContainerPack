@@ -1,0 +1,57 @@
+{
+  "name": "containerpack",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ContainerPack 集装箱装柜仿真 — 柜型库、多 SKU 装柜、四策略择优、四约束校验、可复核报告",
+  "main": "electron/main.cjs",
+  "type": "module",
+  "author": "WL Feng",
+  "scripts": {
+    "start": "electron .",
+    "test": "node test/run.js",
+    "dist": "electron-builder --win portable --x64"
+  },
+  "dependencies": {
+    "three": "0.170.0",
+    "xlsx": "0.18.5"
+  },
+  "devDependencies": {
+    "electron": "33.2.0",
+    "electron-builder": "25.1.8",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^4.7.76"
+  },
+  "build": {
+    "appId": "com.containerpack.wl",
+    "productName": "ContainerPack",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*",
+      "src/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "ContainerPack-集装箱装柜仿真-${version}.${ext}"
+    },
+    "portable": {
+      "requestExecutionLevel": "user",
+      "unpackDirName": "ContainerPack"
+    },
+    "electronDownload": {
+      "mirror": "https://npmmirror.com/mirrors/electron/"
+    }
+  }
+}

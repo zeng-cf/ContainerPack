@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# Build & distribution artifacts (upload to GitHub Releases instead)
+dist/
+dist-package/
+*.exe
+*.zip
+*.7z
+
+# Logs & temporary files
+*.log
+_*.txt
+_*.json
+_*.cjs
+_*.mjs
+_*.html
+
+# Test output artifacts & auto-generated screenshots
+docs/shots/
+docs/report-sample.html
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
