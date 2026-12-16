@@ -487,6 +487,35 @@ const c40HQ = normalizeContainer({ id: '40HQ' });
 }
 
 // ------------------------------------------------------------
+// M9：重心均衡求解约束（清单 2：机电托盘 + 重货置底 + BCT + 最后放）
+// → 全装 344 件、前后/左右偏移 ≤ 10%、CTU 合规、0 重叠 0 越界
+// ------------------------------------------------------------
+{
+  const list2 = normalizeSkus([
+    { name: '整托电机A', l: 1100, w: 900, h: 850, weight: 320, qty: 6, maxStack: 2, palletized: true, pallet: { l: 1200, w: 1000, h: 150, weight: 25 } },
+    { name: '整托控制柜B', l: 1150, w: 950, h: 1000, weight: 280, qty: 4, maxStack: 2, palletized: true, pallet: { l: 1200, w: 1000, h: 150, weight: 25 } },
+    { name: '打托阀体C', l: 550, w: 450, h: 350, weight: 18, qty: 4, maxStack: 4, palletized: true, pallet: { l: 1200, w: 1000, h: 150, weight: 25 } },
+    { name: '重型铸铁座', l: 900, w: 650, h: 520, weight: 420, qty: 6, maxStack: 1, mustBottom: true },
+    { name: '重型减速机', l: 750, w: 580, h: 480, weight: 260, qty: 8, maxStack: 1, mustBottom: true },
+    { name: '标准配件箱1', l: 600, w: 400, h: 400, weight: 16, qty: 60, maxStack: 5, maxLoadKg: 80 },
+    { name: '标准配件箱2', l: 520, w: 380, h: 340, weight: 12, qty: 70, maxStack: 6, maxLoadKg: 75 },
+    { name: '线束轻泡箱', l: 680, w: 460, h: 380, weight: 7.5, qty: 50, maxStack: 6, maxLoadKg: 45 },
+    { name: '仪表脆弱箱', l: 420, w: 340, h: 300, weight: 6.2, qty: 40, maxStack: 4, maxLoadKg: 25 },
+    { name: '密封件小箱', l: 360, w: 280, h: 240, weight: 5.0, qty: 60, maxStack: 8 },
+    { name: '说明书资料箱', l: 400, w: 300, h: 250, weight: 9.0, qty: 20, maxStack: 5 },
+    { name: '港口急提备件', l: 500, w: 400, h: 350, weight: 14, qty: 16, maxStack: 4, loadLast: true },
+  ]);
+  const sol = solve({ container: c40HQ, skus: list2, settings: { objective: 'volume' } });
+  const best = sol.best;
+  const v = validateLoad({ candidate: best, container: c40HQ, skus: list2, settings: { objective: 'volume' } });
+  const bal = best.balance;
+  const pass = v.ok && best.totalPieces === 344 && bal.ctuOk &&
+    Math.abs(bal.offsetXPct) <= 0.10 && Math.abs(bal.offsetYPct) <= 0.10;
+  record('M9', '重心均衡求解约束（清单 2 机电托盘混装）', pass,
+    `装入=${best.totalPieces}/344 前后=${(bal.frontPct * 100).toFixed(1)}%:${(bal.rearPct * 100).toFixed(1)}% 偏移=(${(bal.offsetXPct * 100).toFixed(1)}%,${(bal.offsetYPct * 100).toFixed(1)}%) CTU=${bal.ctuOk} ok=${v.ok}`);
+}
+
+// ------------------------------------------------------------
 // 汇总
 // ------------------------------------------------------------
 const failed = results.filter((r) => !r.pass);

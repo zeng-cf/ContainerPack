@@ -29,6 +29,7 @@ const VARIANTS = [
   { id: 'floor',   label: '先铺满底层',           score: 'wall',   order: 'zxy', split: 'auto' },
   { id: 'heavy',   label: '重货优先',             score: 'heavy',  order: 'xzy', split: 'front' },
   { id: 'heavy-b', label: '重货铺底优先',         score: 'heavy',  order: 'zxy', split: 'front' },
+  { id: 'balance', label: '重心均衡优先',         score: 'lightx', order: 'xzy', split: 'front' },
   { id: 'small',   label: '小件优先（多装件数）',   score: 'small',  order: 'xzy', split: 'front' },
   { id: 'small-s', label: '小件优先·侧切',         score: 'small',  order: 'xzy', split: 'side' },
   { id: 'pallet',  label: '托盘优先',             score: 'pallet', order: 'xzy', split: 'front', needPallet: true },
@@ -238,6 +239,7 @@ function packVariant(items, dims, settings, variant) {
       case 'heavy':  return [normalFirst, floorNeed, it.unitWeight, slabFill, vol];
       case 'small':  return [normalFirst, it.mustBottom && s.base === 'floor' ? 1 : 0, heavyFloor, -it.unitVol, slabFill, vol];
       case 'pallet': return [normalFirst, it.isPallet ? 1 : 0, floorNeed, heavyFloor, slabFill, vol];
+      case 'lightx': return [normalFirst, s.base === 'floor' ? -it.unitWeight : it.unitWeight, slabFill, vol];
       case 'wall':
       default:       return [normalFirst, floorNeed, heavyFloor, slabFill, vol];
     }
@@ -571,11 +573,11 @@ function runSingleExtremePoint(ordered, dims, settings, rng, deadline) {
   return { placements, limited, loadedAll: placedTotal === totalDemand, count: placedTotal, vol };
 }
 
-function packExtremePointMulti(items, dims, settings, rounds = 16) {
+function packExtremePointMulti(items, dims, settings, container, list, rounds = 16, budgetMs = 140) {
   const totalDemand = items.reduce((a, it) => a + it.sku.qty, 0);
   if (totalDemand > 220 || items.length < 2) return null;
 
-  const deadline = Date.now() + 140; // 总时间预算 140ms
+  const deadline = Date.now() + budgetMs;
   const normal = items.filter((it) => !it.loadLast);
   const last = items.filter((it) => it.loadLast);
   const sortGroup = (arr, fn) => [...arr].sort((a, b) => (a.mustBottom !== b.mustBottom ? (a.mustBottom ? -1 : 1) : fn(a, b)));
@@ -584,6 +586,7 @@ function packExtremePointMulti(items, dims, settings, rounds = 16) {
     [...sortGroup(normal, (a, b) => b.unitVol - a.unitVol), ...sortGroup(last, (a, b) => b.unitVol - a.unitVol)],
     [...sortGroup(normal, (a, b) => b.unitWeight - a.unitWeight), ...sortGroup(last, (a, b) => b.unitWeight - a.unitWeight)],
     [...sortGroup(normal, (a, b) => a.unitVol - b.unitVol), ...sortGroup(last, (a, b) => a.unitVol - b.unitVol)],
+    [...sortGroup(normal, (a, b) => a.unitWeight - b.unitWeight), ...sortGroup(last, (a, b) => a.unitWeight - b.unitWeight)],
   ];
   const rng = mulberry32(20261216);
   const shuffle = (arr) => {
@@ -599,15 +602,125 @@ function packExtremePointMulti(items, dims, settings, rounds = 16) {
   }
 
   let best = null;
+  let bestBalPen = Infinity;
   for (let r = 0; r < schedules.length; r++) {
     if (Date.now() > deadline) break;
-    const res = runSingleExtremePoint(schedules[r], dims, settings, r >= 3 ? rng : null, deadline);
-    if (!best || res.count > best.count || (res.count === best.count && res.vol > best.vol)) {
+    const res = runSingleExtremePoint(schedules[r], dims, settings, r >= 4 ? rng : null, deadline);
+    const bal = computeBalance(res.placements, container, list);
+    const pen = (bal.ctuOk ? 0 : 10) + Math.abs(bal.offsetXPct) + Math.abs(bal.offsetYPct) + Math.abs(bal.frontPct - 0.5);
+    const isBetter = !best ||
+      res.count > best.count ||
+      (res.count === best.count && res.vol > best.vol + 1e3) ||
+      (res.count === best.count && Math.abs(res.vol - best.vol) <= 1e3 && pen < bestBalPen - 1e-4);
+    if (isBetter) {
       best = res;
+      bestBalPen = pen;
     }
-    if (best.loadedAll) break;
+    if (best.loadedAll && bal.ctuOk && r >= 3) break;
   }
   return best;
+}
+
+// ------------------------------------------------------------
+// 重心/轴荷均衡后优化：按独立 X 分段重排 + 左右镜像，不改变装入件数与堆叠支撑
+// ------------------------------------------------------------
+
+/** 将落位按 X 投影合并为互不重叠的独立纵向段（段内支撑完全自包含）。 */
+function splitXSlabs(placements) {
+  if (!placements.length) return [];
+  const sorted = [...placements].sort((a, b) => a.x - b.x);
+  const slabs = [];
+  let cur = { minX: sorted[0].x, maxX: sorted[0].x + sorted[0].l, items: [sorted[0]] };
+  for (let i = 1; i < sorted.length; i++) {
+    const p = sorted[i];
+    if (p.x < cur.maxX - EPS) {
+      cur.items.push(p);
+      if (p.x + p.l > cur.maxX) cur.maxX = p.x + p.l;
+    } else {
+      slabs.push(cur);
+      cur = { minX: p.x, maxX: p.x + p.l, items: [p] };
+    }
+  }
+  slabs.push(cur);
+  for (const sl of slabs) {
+    sl.len = sl.maxX - sl.minX;
+    sl.weight = sl.items.reduce((a, p) => a + (p.weight || 0), 0);
+  }
+  return slabs;
+}
+
+/**
+ * 尝试通过重排独立 X 分段（将重段靠向柜中 L/2）与横向镜像，降低前后/左右偏载。
+ * 严格保持：0 重叠、0 越界、所有垂直支撑不变、最后放货严格位于最靠门位置。
+ */
+function optimizeBalance(placements, dims, container, list, settings) {
+  if (!placements || placements.length < 2) return placements;
+  const origBal = computeBalance(placements, container, list);
+  if (origBal.ctuOk && Math.abs(origBal.offsetXPct) <= 0.05 && Math.abs(origBal.offsetYPct) <= 0.05) {
+    return placements;
+  }
+
+  const skuMap = new Map(list.map((k) => [k.code, k]));
+  const lastItems = placements.filter((p) => skuMap.get(p.skuCode)?.loadLast);
+  const normalItems = placements.filter((p) => !skuMap.get(p.skuCode)?.loadLast);
+  const normalSlabs = splitXSlabs(normalItems);
+  const lastSlabs = splitXSlabs(lastItems);
+  if (normalSlabs.length < 2) return placements;
+
+  const gp = Math.max(0, settings.gapPart || 0);
+  const midX = container.inner.l / 2;
+  const midY = dims.W / 2;
+
+  const buildOrder = (orderedNormal) => {
+    const allSlabs = [...orderedNormal, ...lastSlabs];
+    let curX = 0;
+    let runY = 0;
+    const out = [];
+    for (const sl of allSlabs) {
+      // 决定该段是否需要做横向 Y 镜像以抵消左右偏载
+      const slabSumY = sl.items.reduce((a, p) => a + (p.weight || 0) * ((p.y + p.w / 2) - midY), 0);
+      const flipY = (runY > 0 && slabSumY > 0) || (runY < 0 && slabSumY < 0);
+      for (const p of sl.items) {
+        const nx = curX + (p.x - sl.minX);
+        const ny = flipY ? Math.max(0, dims.W - (p.y + p.w)) : p.y;
+        out.push({ ...p, x: nx, y: ny });
+      }
+      runY += flipY ? -slabSumY : slabSumY;
+      curX += sl.len + gp;
+    }
+    if (curX - gp > dims.L + EPS) return null;
+    return out;
+  };
+
+  // 生成几种物理合理的分段排列：倒序、轻→重、重段居中（两头轻中间重）
+  const rev = [...normalSlabs].reverse();
+  const byLightFirst = [...normalSlabs].sort((a, b) => a.weight - b.weight);
+  const byHeavyDesc = [...normalSlabs].sort((a, b) => b.weight - a.weight);
+  // 重段居中：交替往中间序列两侧放（重段放靠近 midX 的后半/中部，轻段放柜头）
+  const totalLen = normalSlabs.reduce((a, s) => a + s.len, 0) + Math.max(0, normalSlabs.length - 1) * gp;
+  const centerIdx = Math.max(0, Math.min(normalSlabs.length - 1, Math.round((midX / Math.max(1, totalLen)) * (normalSlabs.length - 1))));
+  const centered = new Array(normalSlabs.length);
+  const slots = normalSlabs.map((_, i) => i).sort((a, b) => Math.abs(a - centerIdx) - Math.abs(b - centerIdx));
+  byHeavyDesc.forEach((sl, k) => { centered[slots[k]] = sl; });
+
+  const scoreBal = (b) => (b.ctuOk ? 0 : 10) + Math.abs(b.offsetXPct) * 2 + Math.abs(b.offsetYPct) + Math.abs(b.frontPct - 0.5);
+  let bestPs = placements;
+  let bestSc = scoreBal(origBal);
+
+  for (const ord of [rev, byLightFirst, centered]) {
+    const trial = buildOrder(ord);
+    if (!trial) continue;
+    const bal = computeBalance(trial, container, list);
+    const sc = scoreBal(bal);
+    if (sc < bestSc - 1e-4) {
+      const v = validateLoad({ candidate: { placements: trial }, container, skus: list, settings });
+      if (v.ok) {
+        bestPs = trial;
+        bestSc = sc;
+      }
+    }
+  }
+  return bestPs;
 }
 
 // ------------------------------------------------------------
@@ -727,14 +840,15 @@ export function solve({ container, skus, settings }) {
     for (const v of VARIANTS) {
       if (v.needPallet && !anyPallet) continue;
       const res = packVariant(items, dims, s, v);
-      assignOrderNo(res.placements, s.doorSide);
+      const balancedPs = optimizeBalance(res.placements, dims, c, list, s);
+      assignOrderNo(balancedPs, s.doorSide);
       const cand = {
         id: v.id,
         strategy: v.id,
         strategyLabel: v.label,
         orientationIndex: 0,
         orientationLabel: '',
-        placements: res.placements,
+        placements: balancedPs,
         layers: [],
         totalPieces: 0,
         cargoWeight: 0,
@@ -754,17 +868,20 @@ export function solve({ container, skus, settings }) {
       summarize(cand, list, dims, c);
       candidates.push(cand);
     }
-    // 多起点极点法 3D 求解器（16 轮随机重启择优，专门针对多规格异尺寸混装）
-    const epRes = packExtremePointMulti(items, dims, s, 16);
+    // 多起点极点法 3D 求解器（默认 16 轮/140ms；极限模式 epExtreme 64 轮/500ms）
+    const epRounds = s.epExtreme ? 64 : 16;
+    const epBudget = s.epExtreme ? 500 : 140;
+    const epRes = packExtremePointMulti(items, dims, s, c, list, epRounds, epBudget);
     if (epRes && epRes.placements.length) {
-      assignOrderNo(epRes.placements, s.doorSide);
+      const balancedEp = optimizeBalance(epRes.placements, dims, c, list, s);
+      assignOrderNo(balancedEp, s.doorSide);
       const cand = {
         id: 'ep-multi',
         strategy: 'ep-multi',
-        strategyLabel: '极点法 3D（16 轮多起点）',
+        strategyLabel: s.epExtreme ? '极点法 3D（极限 64 轮）' : '极点法 3D（16 轮多起点）',
         orientationIndex: 0,
         orientationLabel: '',
-        placements: epRes.placements,
+        placements: balancedEp,
         layers: [],
         totalPieces: 0,
         cargoWeight: 0,
