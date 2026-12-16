@@ -26,6 +26,7 @@ export const DEFAULT_SETTINGS = {
   mixPallet: true,          // 托盘货与散箱是否混装同一柜
   heavyBottom: true,        // 重物优先放下面（底层优先排重货 + 重不压轻）
   allowTipping: true,       // 散箱是否允许侧放 / 竖立（关闭则只允许水平旋转）
+  epExtreme: false,         // 极点法极限模式：false=16轮/140ms（默认），true=64轮/500ms（固定种子）
 };
 
 /**
@@ -48,6 +49,7 @@ export function resolveSettings(s) {
   out.mixPallet = out.mixPallet !== false;
   out.heavyBottom = out.heavyBottom !== false;
   out.allowTipping = out.allowTipping !== false;
+  out.epExtreme = Boolean(out.epExtreme);
   if (!['count', 'volume'].includes(out.objective)) out.objective = 'count';
 
   if (!['auto', 'layer', 'block', 'pallet', 'fill'].includes(out.strategy)) {

@@ -89,20 +89,26 @@ const CASES = [
   { title: '清单3 · 跨境电商 20 规格异尺寸混装', container: c20, skus: LIST_3_ECOMMERCE_20 },
 ];
 
-console.log('=== ContainerPack 真实混装清单实测基准 ===\n');
+console.log('=== ContainerPack 混合基准算例实测（默认 16 轮 vs 极限 64 轮） ===\n');
 for (const tc of CASES) {
   const demand = tc.skus.reduce((a, s) => a + s.qty, 0);
   const t0 = performance.now();
-  const sol = solve({ container: tc.container, skus: tc.skus, settings: { objective: 'volume' } });
-  const pl = plan({ container: tc.container, skus: tc.skus, settings: { objective: 'volume' } });
+  const sol = solve({ container: tc.container, skus: tc.skus, settings: { objective: 'volume', epExtreme: false } });
+  const pl = plan({ container: tc.container, skus: tc.skus, settings: { objective: 'volume', epExtreme: false } });
   const ms = performance.now() - t0;
+
+  const t1 = performance.now();
+  const solEx = solve({ container: tc.container, skus: tc.skus, settings: { objective: 'volume', epExtreme: true } });
+  const msEx = performance.now() - t1;
+
   const best = sol.best;
+  const bestEx = solEx.best;
   const v = validateLoad({ candidate: best, container: tc.container, skus: tc.skus, settings: {} });
-  const c1 = pl.containers[0];
   console.log(`【${tc.title}】（${tc.container.id}，${tc.skus.length} 规格，总需求 ${demand} 件）`);
-  console.log(`  首柜装入：${best.totalPieces} 件（箱 ${best.cartonCount} / 托 ${best.palletUnits}）｜体积 ${best.loadedVolume.toFixed(2)} m³（利用率 ${(best.volumeUse * 100).toFixed(1)}%）`);
+  console.log(`  默认模式：装入 ${best.totalPieces}/${demand} 件（箱 ${best.cartonCount} / 托 ${best.palletUnits}）｜体积 ${best.loadedVolume.toFixed(2)} m³（利用率 ${(best.volumeUse * 100).toFixed(1)}%）｜耗时 ${ms.toFixed(1)} ms`);
+  console.log(`  极限模式：装入 ${bestEx.totalPieces}/${demand} 件｜体积 ${bestEx.loadedVolume.toFixed(2)} m³（利用率 ${(bestEx.volumeUse * 100).toFixed(1)}%）｜前后 ${(bestEx.balance.frontPct * 100).toFixed(1)}%:${(bestEx.balance.rearPct * 100).toFixed(1)}%｜耗时 ${msEx.toFixed(1)} ms`);
   console.log(`  首柜货重：${Math.round(best.cargoWeight)} kg（VGM ${Math.round(best.grossWeight)} kg / 上限 ${tc.container.maxGross} kg）`);
   console.log(`  重心/CTU：(${best.balance.cog.x}, ${best.balance.cog.y}, ${best.balance.cog.z}) 前后 ${(best.balance.frontPct * 100).toFixed(1)}%:${(best.balance.rearPct * 100).toFixed(1)}%｜CTU合规=${best.balance.ctuOk ? '是' : '偏载提醒'}`);
   console.log(`  多柜拆分：共 ${pl.totalContainers} 柜（各柜件数 ${pl.containers.map((x) => x.pieces).join(' / ')}）｜剩余未装 ${Object.values(pl.remaining).reduce((a, b) => a + b, 0)} 件`);
-  console.log(`  最优策略：${best.strategyLabel}｜校验=${v.ok ? 'PASS' : 'FAIL'}｜总耗时=${ms.toFixed(1)} ms\n`);
+  console.log(`  最优策略：${best.strategyLabel}｜校验=${v.ok ? 'PASS' : 'FAIL'}\n`);
 }

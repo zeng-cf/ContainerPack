@@ -516,6 +516,28 @@ const c40HQ = normalizeContainer({ id: '40HQ' });
 }
 
 // ------------------------------------------------------------
+// M10：极点法默认模式（16轮/140ms）与极限模式（epExtreme 64轮/500ms）确定性可复现
+// ------------------------------------------------------------
+{
+  const hetero = normalizeSkus([
+    { name: '长条箱', l: 1100, w: 450, h: 380, weight: 25, qty: 10, maxStack: 4 },
+    { name: '大方箱', l: 750, w: 700, h: 500, weight: 30, qty: 8, maxStack: 3 },
+    { name: '小方箱', l: 380, w: 320, h: 280, weight: 6, qty: 30, maxStack: 6 },
+  ]);
+  const sig = (c) => c.placements.map((p) => `${p.skuCode}:${p.x},${p.y},${p.z},${p.l},${p.w},${p.h}`).join('|');
+  const d1 = solve({ container: c20, skus: hetero, settings: { epExtreme: false } }).candidates.find((c) => c.strategy === 'ep-multi');
+  const d2 = solve({ container: c20, skus: hetero, settings: { epExtreme: false } }).candidates.find((c) => c.strategy === 'ep-multi');
+  const e1 = solve({ container: c20, skus: hetero, settings: { epExtreme: true } }).candidates.find((c) => c.strategy === 'ep-multi');
+  const e2 = solve({ container: c20, skus: hetero, settings: { epExtreme: true } }).candidates.find((c) => c.strategy === 'ep-multi');
+  const v = validateLoad({ candidate: e1, container: c20, skus: hetero, settings: { epExtreme: true } });
+  const detDefault = !!d1 && !!d2 && sig(d1) === sig(d2);
+  const detExtreme = !!e1 && !!e2 && sig(e1) === sig(e2) && /64/.test(e1.strategyLabel);
+  const pass = detDefault && detExtreme && v.ok && e1.totalPieces >= d1.totalPieces;
+  record('M10', '极点法默认(16轮)与极限模式(epExtreme 64轮)可复现', pass,
+    `默认可复现=${detDefault}(${d1?.totalPieces}件) 极限可复现=${detExtreme}(${e1?.totalPieces}件/${e1?.strategyLabel}) ok=${v.ok}`);
+}
+
+// ------------------------------------------------------------
 // 汇总
 // ------------------------------------------------------------
 const failed = results.filter((r) => !r.pass);
