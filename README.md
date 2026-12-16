@@ -1,5 +1,7 @@
 # ContainerPack · 集装箱 3D 装柜仿真桌面工具
 
+[![CI](https://github.com/zeng-cf/ContainerPack/actions/workflows/ci.yml/badge.svg)](https://github.com/zeng-cf/ContainerPack/actions/workflows/ci.yml)
+
 > **Offline 3D Container Loading & Palletizing Simulator** — Free, open-source, zero-install Windows desktop app built with Electron + Three.js + pure JS packing engine.
 
 把一份多规格货物清单快速算成可落地的 3D 装柜方案：自动计算**箱数最多**与**体积利用率最高**两套最优方案、支持**真实纸箱打托与一键托盘化**、严格校验**载重（VGM）/ 过门 / 堆叠 / 重货铺底**，支持**外贸装箱单智能导入 Agent**（本地交叉验算 + 可选大模型 API 兜底），并可导出**带底色的装柜清单 Excel** 与**单文件离线 HTML 报告**。
@@ -32,15 +34,15 @@
 
 ---
 
-## 真实混装清单实测基准 / Real-World Benchmarks
+## 3 份贴近真实场景的混合基准算例 / Mixed-Load Benchmarks
 
-以下数据由 `node test/benchmark.js` 实测产出（全部 `validateLoad` 0 重叠 0 越界通过）：
+以下数据由 `node test/benchmark.js` 实测产出（固定基准算例，全部 `validateLoad` 0 重叠 0 越界通过；默认 16 轮/140ms，极限模式 `settings.epExtreme: true` 为 64 轮/500ms）：
 
-| 实测清单 | 柜型 | 规格数 | 装入 / 需求 | 已装体积 | 体积利用率 | 货重 / VGM | CTU 重心合规 | 耗时 |
+| 混合基准算例 | 柜型 | 规格数 | 装入 / 需求 | 已装体积 | 体积利用率 | 货重 / VGM | CTU 重心合规 | 默认 / 极限耗时 |
 |---|---|---|---|---|---|---|---|---|
-| 外贸电气配件（29 种不同尺寸，cm 自动转 mm） | 40HQ | 29 | 1,694 / 1,694 箱（1 柜全装） | 67.58 m³ | **88.5%** | 13,615 / 17,515 kg | 合规（56.7%:43.3%） | 300 ms |
-| 机电托盘 + 重型机座 + BCT 抗压 + 最后放急件 | 40HQ | 12 | 330 箱 + 14 托 / 344 件 | 43.27 m³ | **56.7%** | 11,981 / 15,881 kg | **合规（48.9%:51.1%）** | 55 ms |
-| 跨境电商 20 种完全不同尺寸纸箱混装 | 20GP | 20 | 477 / 477 箱（1 柜全装） | 21.74 m³ | **65.5%** | 3,644 / 5,844 kg | 合规（47.2%:52.8%） | 44 ms |
+| 外贸电气配件（29 种不同尺寸，cm 自动转 mm） | 40HQ | 29 | 1,694 / 1,694 箱（1 柜全装） | 67.58 m³ | **88.5%** | 13,615 / 17,515 kg | 合规（56.7%:43.3%） | 270 / 89 ms |
+| 机电托盘 + 重型机座 + BCT 抗压 + 最后放急件 | 40HQ | 12 | 330 箱 + 14 托 / 344 件 | 43.27 m³ | **56.7%** | 11,981 / 15,881 kg | **合规（48.9%:51.1%）** | 51 / 16 ms |
+| 跨境电商 20 种完全不同尺寸纸箱混装 | 20GP | 20 | 477 / 477 箱（1 柜全装） | 21.74 m³ | **65.5%** | 3,644 / 5,844 kg | 合规（47.2%:52.8%） | 38 / 15 ms |
 
 ---
 
@@ -73,10 +75,10 @@ npm install
 # 启动开发版
 npm start
 
-# 运行引擎核心与物理校验测试（19 项）
+# 运行引擎核心与物理校验测试（21 项）
 node test/run.js
 
-# 运行 3 份真实混装清单实测基准
+# 运行 3 份贴近真实场景的混合基准算例（默认 16 轮 vs 极限 64 轮）
 node test/benchmark.js
 
 # 运行 Excel 智能导入 Agent、.cpkg 工程文件与报告测试
