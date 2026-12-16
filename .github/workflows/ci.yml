@@ -24,6 +24,9 @@ jobs:
       - name: Engine benchmark & physics tests
         run: node test/run.js
 
+      - name: Mixed-load benchmark self-check
+        run: node test/benchmark.js
+
       - name: Excel Import Agent, .cpkg & Report tests
         run: node test/io.test.js
 

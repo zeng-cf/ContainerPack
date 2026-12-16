@@ -1,8 +1,10 @@
 // ============================================================
-// benchmark.js —— 3 份真实混装清单实测基准（外贸29规格 / 机电托盘混装 / 跨境20规格）
+// benchmark.js —— 3 份混装基准算例（外贸29规格 / 机电托盘混装 / 跨境20规格）
 // 运行：node test/benchmark.js
 // ============================================================
 
+import assert from 'node:assert/strict';
+import { cpus } from 'node:os';
 import { solve, plan, validateLoad } from '../src/core/loader.js';
 import { normalizeContainer } from '../src/core/containers.js';
 import { normalizeSkus } from '../src/core/cargo.js';
@@ -10,7 +12,7 @@ import { normalizeSkus } from '../src/core/cargo.js';
 const c20 = normalizeContainer({ id: '20GP' });
 const c40HQ = normalizeContainer({ id: '40HQ' });
 
-// 清单 1：外贸电气配件 29 规格混装（40HQ，真实出口装箱单尺寸 cm×10 → mm，共 1,458 箱）
+// 清单 1：外贸电气配件 29 规格混装（40HQ，cm×10 → mm，共 1,694 箱）
 const LIST_1_ELECTRICAL_29 = normalizeSkus([
   { name: 'EL-01', l: 540, w: 375, h: 240, weight: 8.2,  qty: 50 },
   { name: 'EL-02', l: 540, w: 340, h: 295, weight: 8.3,  qty: 50 },
@@ -84,31 +86,63 @@ const LIST_3_ECOMMERCE_20 = normalizeSkus([
 ]);
 
 const CASES = [
-  { title: '清单1 · 外贸电气配件 29 规格混装', container: c40HQ, skus: LIST_1_ELECTRICAL_29 },
-  { title: '清单2 · 机电托盘+重货+BCT+最后放 12 规格', container: c40HQ, skus: LIST_2_INDUSTRIAL_12 },
-  { title: '清单3 · 跨境电商 20 规格异尺寸混装', container: c20, skus: LIST_3_ECOMMERCE_20 },
+  { title: '清单1 · 外贸电气配件 29 规格混装', container: c40HQ, skus: LIST_1_ELECTRICAL_29, pieces: 1694, usePct: '88.5' },
+  { title: '清单2 · 机电托盘+重货+BCT+最后放 12 规格', container: c40HQ, skus: LIST_2_INDUSTRIAL_12, pieces: 344, usePct: '56.7' },
+  { title: '清单3 · 跨境电商 20 规格异尺寸混装', container: c20, skus: LIST_3_ECOMMERCE_20, pieces: 477, usePct: '65.5' },
 ];
+const RUNS = 5;
+const percent = (ratio) => (ratio * 100).toFixed(1);
 
-console.log('=== ContainerPack 混合基准算例实测（默认 16 轮 vs 极限 64 轮） ===\n');
-for (const tc of CASES) {
-  const demand = tc.skus.reduce((a, s) => a + s.qty, 0);
-  const t0 = performance.now();
-  const sol = solve({ container: tc.container, skus: tc.skus, settings: { objective: 'volume', epExtreme: false } });
-  const pl = plan({ container: tc.container, skus: tc.skus, settings: { objective: 'volume', epExtreme: false } });
-  const ms = performance.now() - t0;
-
-  const t1 = performance.now();
-  const solEx = solve({ container: tc.container, skus: tc.skus, settings: { objective: 'volume', epExtreme: true } });
-  const msEx = performance.now() - t1;
-
-  const best = sol.best;
-  const bestEx = solEx.best;
-  const v = validateLoad({ candidate: best, container: tc.container, skus: tc.skus, settings: {} });
-  console.log(`【${tc.title}】（${tc.container.id}，${tc.skus.length} 规格，总需求 ${demand} 件）`);
-  console.log(`  默认模式：装入 ${best.totalPieces}/${demand} 件（箱 ${best.cartonCount} / 托 ${best.palletUnits}）｜体积 ${best.loadedVolume.toFixed(2)} m³（利用率 ${(best.volumeUse * 100).toFixed(1)}%）｜耗时 ${ms.toFixed(1)} ms`);
-  console.log(`  极限模式：装入 ${bestEx.totalPieces}/${demand} 件｜体积 ${bestEx.loadedVolume.toFixed(2)} m³（利用率 ${(bestEx.volumeUse * 100).toFixed(1)}%）｜前后 ${(bestEx.balance.frontPct * 100).toFixed(1)}%:${(bestEx.balance.rearPct * 100).toFixed(1)}%｜耗时 ${msEx.toFixed(1)} ms`);
-  console.log(`  首柜货重：${Math.round(best.cargoWeight)} kg（VGM ${Math.round(best.grossWeight)} kg / 上限 ${tc.container.maxGross} kg）`);
-  console.log(`  重心/CTU：(${best.balance.cog.x}, ${best.balance.cog.y}, ${best.balance.cog.z}) 前后 ${(best.balance.frontPct * 100).toFixed(1)}%:${(best.balance.rearPct * 100).toFixed(1)}%｜CTU合规=${best.balance.ctuOk ? '是' : '偏载提醒'}`);
-  console.log(`  多柜拆分：共 ${pl.totalContainers} 柜（各柜件数 ${pl.containers.map((x) => x.pieces).join(' / ')}）｜剩余未装 ${Object.values(pl.remaining).reduce((a, b) => a + b, 0)} 件`);
-  console.log(`  最优策略：${best.strategyLabel}｜校验=${v.ok ? 'PASS' : 'FAIL'}\n`);
+function median(samples) {
+  return samples.sort((left, right) => left - right)[Math.floor(samples.length / 2)];
 }
+
+function benchmark(tc, epExtreme) {
+  const mode = epExtreme ? '极限' : '默认';
+  const input = { container: tc.container, skus: tc.skus, settings: { objective: 'volume', epExtreme } };
+  const solveTimes = [];
+  const planTimes = [];
+  let best;
+  solve(input);
+  plan(input);
+  for (let run = 1; run <= RUNS; run++) {
+    const start = performance.now();
+    const solution = solve(input);
+    const split = performance.now();
+    const result = plan(input);
+    const end = performance.now();
+    solveTimes.push(split - start);
+    planTimes.push(end - split);
+
+    const label = `${tc.title} ${mode} 第 ${run} 次`;
+    best = solution.best;
+    assert.equal(result.totalContainers, 1, `${label} plan 柜数`);
+    for (const [method, candidate] of [['solve', best], ['plan', result.containers[0].best]]) {
+      assert.equal(candidate.totalPieces, tc.pieces, `${label} ${method} 装入件数`);
+      assert.equal(percent(candidate.volumeUse), tc.usePct, `${label} ${method} 利用率`);
+      assert.ok(validateLoad({ ...input, candidate }).ok, `${label} ${method} 校验失败`);
+    }
+  }
+
+  const solveMs = median(solveTimes);
+  const planMs = median(planTimes);
+  const totalMs = solveMs + planMs;
+  for (const [column, value] of Object.entries({ solveMs, planMs, totalMs })) {
+    assert.ok(Number.isFinite(value) && value > 0, `${tc.title} ${mode} ${column}=${value}`);
+  }
+  const { frontPct, rearPct, ctuOk } = best.balance;
+  console.log(`${mode} | ${solveMs.toFixed(1)} | ${planMs.toFixed(1)} | ${totalMs.toFixed(1)} | ${best.totalPieces} 件 | ${percent(best.volumeUse)}% | ${percent(frontPct)}%:${percent(rearPct)}% | ${ctuOk ? '合规' : '偏载提醒'} | ${best.strategyLabel}`);
+  console.log(`  ${best.cartonCount} 箱 + ${best.palletUnits} 托，${best.loadedVolume.toFixed(2)} m³，货重 / VGM ${Math.round(best.cargoWeight)} / ${Math.round(best.grossWeight)} kg，1 柜全装，校验 PASS`);
+}
+
+console.log(`ContainerPack | Node ${process.version} | CPU ${cpus()[0].model.trim()} | 极点法种子 20261216`);
+console.log('三份清单均超过 220 件，跳过极点法；两种设置的耗时差不能归因于搜索轮数。');
+console.log(`每个算例、每种模式各预热 1 次，正式 ${RUNS} 次。plan 包含内部 solve；合计为两列中位数之和（先相加再四舍五入）。`);
+for (const tc of CASES) {
+  const demand = tc.skus.reduce((sum, sku) => sum + sku.qty, 0);
+  assert.equal(demand, tc.pieces, `${tc.title} 需求基线`);
+  console.log(`\n【${tc.title}】${tc.container.id}，需求 ${demand} 件`);
+  console.log('模式 | 求解 solve 单次中位数 ms | 方案生成 plan 单次中位数 ms | 合计 ms | 装入 | 利用率 | 前后载重 | CTU | 策略');
+  for (const epExtreme of [false, true]) benchmark(tc, epExtreme);
+}
+console.log('\n自检 PASS：两种模式的计时、装入件数、利用率及约束校验均通过。');
