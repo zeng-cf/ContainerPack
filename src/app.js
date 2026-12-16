@@ -516,10 +516,29 @@ function renderSkuTable() {
     row2.appendChild(qtyField(sku, captionRef))
     card.appendChild(row2)
 
-    // 行3：可堆层数 / 必须置底 / 托盘化
+    // 行3：可堆层数 / 抗压上限 / 必须置底 / 最后放 / 托盘化
     const row3 = document.createElement('div')
     row3.className = 'sku-row r3'
     row3.appendChild(stackField(sku))
+    {
+      const lb = document.createElement('label')
+      lb.className = 'sku-field f-stack'
+      const cap = document.createElement('span')
+      cap.textContent = '抗压(kg)'
+      const inp = document.createElement('input')
+      inp.type = 'number'
+      inp.step = '1'
+      inp.min = '0'
+      inp.placeholder = '不限'
+      inp.title = '单箱顶面安全抗压载荷(BCT, kg)，留空表示不限'
+      inp.value = sku.maxLoadKg > 0 ? sku.maxLoadKg : ''
+      inp.addEventListener('input', () => {
+        const v = num(inp.value, 0)
+        sku.maxLoadKg = v > 0 ? v : 0
+      })
+      lb.append(cap, inp)
+      row3.appendChild(lb)
+    }
     const mustLabel = document.createElement('label')
     mustLabel.className = 'sku-field f-check'
     const mustChk = document.createElement('input')
@@ -1117,17 +1136,123 @@ function renderViews() {
   views2d?.render(payload)
 }
 
+const DRAFT_KEY = 'cp_autosave_draft_v1'
+let currentProjectPath = null
+let currentProjectName = ''
+
+function saveDraftLocal() {
+  try {
+    const payload = {
+      format: 'containerpack-project',
+      version: 1,
+      savedAt: new Date().toISOString(),
+      name: currentProjectName || '',
+      container: readContainerForm(),
+      skus: state.skus,
+      settings: readSettingsForm()
+    }
+    localStorage.setItem(DRAFT_KEY, JSON.stringify(payload))
+  } catch { /* 忽略配额错误 */ }
+}
+
+function updateProjectBadge() {
+  const el = $('project-badge')
+  if (!el) return
+  el.textContent = currentProjectName ? `· ${currentProjectName}.cpkg` : ''
+}
+
+async function saveProjectFile() {
+  const cp = window.cp
+  if (!cp?.saveProject) return toast('当前环境不支持保存工程文件')
+  const projMod = await loadOnce('project', './io/project.js')
+  if (!projMod) return toast('工程模块未加载')
+  try {
+    const text = projMod.serializeProject({
+      name: currentProjectName || '装柜方案',
+      container: readContainerForm(),
+      skus: state.skus,
+      settings: readSettingsForm()
+    })
+    const saved = await cp.saveProject({
+      defaultName: (currentProjectName || '装柜方案') + '.cpkg',
+      text
+    })
+    if (saved?.path) {
+      currentProjectPath = saved.path
+      currentProjectName = saved.name || currentProjectName
+      updateProjectBadge()
+      toast('工程已保存：' + saved.path)
+    }
+  } catch (e) {
+    toast('保存工程失败：' + errMsg(e))
+  }
+}
+
+async function openProjectFile() {
+  const cp = window.cp
+  if (!cp?.openProject) return toast('当前环境不支持打开工程文件')
+  const projMod = await loadOnce('project', './io/project.js')
+  if (!projMod) return toast('工程模块未加载')
+  try {
+    const picked = await cp.openProject()
+    if (!picked?.text) return
+    const res = projMod.parseProject(picked.text)
+    if (!res.ok) return toast(res.error || '工程文件无效')
+    currentProjectPath = picked.path || null
+    currentProjectName = picked.name || res.project.name || ''
+    updateProjectBadge()
+    await runWith({
+      container: res.project.container,
+      skus: res.project.skus,
+      settings: res.project.settings
+    })
+    toast(`已打开工程「${currentProjectName}」（${state.skus.length} 种货物）`)
+  } catch (e) {
+    toast('打开工程失败：' + errMsg(e))
+  }
+}
+
+function renderBalance() {
+  const panel = $('balance-panel')
+  if (!panel) return
+  const b = activeCandidate()
+  const bal = b?.balance
+  if (!bal || !(bal.cargoWeight > 0)) { panel.hidden = true; return }
+  panel.hidden = false
+  const status = $('bal-status')
+  status.textContent = bal.ctuOk ? 'CTU 合规（均衡）' : '偏载提醒'
+  status.className = 'bal-pill ' + (bal.ctuOk ? 'ok' : 'warn')
+  const stressPct = b.maxStressRatio > 0 ? `${(b.maxStressRatio * 100).toFixed(0)}%` : '未设上限'
+  $('bal-grid').innerHTML = `
+    <div class="bal-item"><div class="bal-k">3D 货物重心 (X, Y, Z)</div><div class="bal-v">${bal.cog.x}, ${bal.cog.y}, ${bal.cog.z} mm</div></div>
+    <div class="bal-item"><div class="bal-k">纵向偏移（柜中基准）</div><div class="bal-v">${bal.offsetX >= 0 ? '偏柜门' : '偏柜头'} ${Math.abs(bal.offsetX)} mm（${(Math.abs(bal.offsetXPct) * 100).toFixed(1)}%）</div></div>
+    <div class="bal-item"><div class="bal-k">前/后半柜载重比</div><div class="bal-v">${(bal.frontPct * 100).toFixed(1)}% : ${(bal.rearPct * 100).toFixed(1)}%</div></div>
+    <div class="bal-item"><div class="bal-k">左/右半柜载重比</div><div class="bal-v">${(bal.leftPct * 100).toFixed(1)}% : ${(bal.rightPct * 100).toFixed(1)}%</div></div>
+    <div class="bal-item"><div class="bal-k">估算前/后轴荷（含箱自重）</div><div class="bal-v">${fmt(bal.frontAxleKg)} / ${fmt(bal.rearAxleKg)} kg</div></div>
+    <div class="bal-item"><div class="bal-k">纸箱抗压最大负荷比</div><div class="bal-v">${stressPct}</div></div>`
+  const warnEl = $('bal-warn')
+  if (bal.warnings?.length) {
+    warnEl.hidden = false
+    warnEl.textContent = bal.warnings.join('；')
+  } else {
+    warnEl.hidden = true
+    warnEl.textContent = ''
+  }
+}
+
 function renderAll() {
   renderMetrics()
   renderDualBest()
   renderAlert()
   renderNotes()
   renderSplit()
+  renderBalance()
   renderPallets()
   renderCompare()
   renderLegend()
   renderViews()
   refreshValidationMarks()
+  saveDraftLocal()
 }
 
 /* ---------------- 视图切换 ---------------- */
@@ -1595,6 +1720,12 @@ function bindEvents() {
     })
   })
   $('btn-ai-config')?.addEventListener('click', openAiModal)
+  $('btn-open-proj')?.addEventListener('click', openProjectFile)
+  $('btn-save-proj')?.addEventListener('click', saveProjectFile)
+  window.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveProjectFile() }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') { e.preventDefault(); openProjectFile() }
+  })
   $('btn-imp-confirm')?.addEventListener('click', confirmImport)
   $('btn-imp-ai')?.addEventListener('click', runImportAi)
   $('imp-sheet')?.addEventListener('change', async () => {
@@ -1651,7 +1782,33 @@ async function init() {
     state.settings = core.settings?.resolveSettings
       ? core.settings.resolveSettings({})
       : resolveSettingsFallback({})
-    seedDefaultSkus()
+    // 自动恢复上次未保存的本地草稿（关闭软件再打开不丢数据）
+    let restoredDraft = false
+    try {
+      const raw = localStorage.getItem(DRAFT_KEY)
+      if (raw) {
+        const d = JSON.parse(raw)
+        if (d?.format === 'containerpack-project' && Array.isArray(d.skus) && d.skus.length) {
+          if (d.container) {
+            state.container = core.containers?.normalizeContainer
+              ? core.containers.normalizeContainer(d.container)
+              : normalizeContainerFallback(d.container)
+          }
+          if (d.settings) {
+            state.settings = core.settings?.resolveSettings
+              ? core.settings.resolveSettings(d.settings)
+              : resolveSettingsFallback(d.settings)
+          }
+          state.skus = core.cargo?.normalizeSkus
+            ? core.cargo.normalizeSkus(d.skus)
+            : d.skus.map((s, i) => normalizeSkuFallback(s, i))
+          currentProjectName = d.name || ''
+          updateProjectBadge()
+          restoredDraft = true
+        }
+      }
+    } catch { /* 忽略损坏草稿 */ }
+    if (!restoredDraft) seedDefaultSkus()
     state.colorMap = colorMap(state.skus)
     scene3d = createScene3D(els.stage3d)
     views2d = createViews2D({ canvasTop: els.canvasTop, canvasSide: els.canvasSide })

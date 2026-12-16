@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Engine benchmark & physics tests
+        run: node test/run.js
+
+      - name: Excel Import Agent, .cpkg & Report tests
+        run: node test/io.test.js
+
+      - name: Headless Electron E2E acceptance (A1–A16)
+        run: |
+          npx electron test/acceptance.cjs
+          node test/verdict.mjs
+
+      - name: Upload acceptance report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: acceptance-result
+          path: docs/shots/acceptance-result.json
+          if-no-files-found: ignore

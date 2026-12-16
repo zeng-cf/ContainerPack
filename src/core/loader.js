@@ -15,6 +15,7 @@
 import { normalizeContainer } from './containers.js';
 import { resolveSettings } from './settings.js';
 import { normalizeSkus, skuLabel, unitOf, palletLayoutOf } from './cargo.js';
+import { computeVerticalLoads, computeBalance } from './physics.js';
 
 const EPS = 1e-6;
 
@@ -159,6 +160,7 @@ function buildItems(list, settings, dims, issues) {
       unitWeight: unit.weight,
       unitVol: unit.l * unit.w * unit.h,
       maxStack: sku.maxStack,
+      maxLoadKg: sku.maxLoadKg || 0,
       mustBottom: !!sku.mustBottom,
       loadLast: !!sku.loadLast,
       palletLayout,
@@ -221,7 +223,7 @@ function packVariant(items, dims, settings, variant) {
   const globalMin = Math.min(...items.map((it) => it.minDim));
   const spaces = [{
     x: 0, y: 0, z: 0, L: dims.L, W: dims.W, H: dims.Hp,
-    base: 'floor', level: 0, counts: {}, cap: Infinity, belowW: Infinity,
+    base: 'floor', level: 0, counts: {}, cap: Infinity, belowW: Infinity, maxLoadBelow: Infinity,
   }];
   const arrangement = variant.order === 'zxy' ? 'layer' : 'wall';
 
@@ -258,6 +260,14 @@ function packVariant(items, dims, settings, variant) {
 
       let layerCap = Math.min(s.cap, it.maxStack - (s.counts[it.code] || 0));
       if (it.mustBottom) layerCap = Math.min(layerCap, 1);
+      // 纸箱抗压限制（BCT）：同列自身最底件承受 (uz-1)*unitWeight <= maxLoadKg
+      if (it.maxLoadKg > 0 && it.unitWeight > EPS) {
+        layerCap = Math.min(layerCap, 1 + Math.floor((it.maxLoadKg + EPS) / it.unitWeight));
+      }
+      // 下方已有箱子的剩余抗压额度限制
+      if (s.maxLoadBelow < Infinity && it.unitWeight > EPS) {
+        layerCap = Math.min(layerCap, Math.floor((s.maxLoadBelow + EPS) / it.unitWeight));
+      }
       if (layerCap < 1) continue;
 
       let n = left;
@@ -347,15 +357,18 @@ function packVariant(items, dims, settings, variant) {
     const dl = bl + gp;
     const dw = bw + gp;
     const dh = bh + gl;
-    const inherit = { base: s.base, level: s.level, counts: s.counts, cap: s.cap, belowW: s.belowW };
+    const inherit = { base: s.base, level: s.level, counts: s.counts, cap: s.cap, belowW: s.belowW, maxLoadBelow: s.maxLoadBelow };
     const newCount = (s.counts[it.code] || 0) + uz;
     const capAbove = Math.min(s.cap - uz, it.maxStack - newCount);
+    const selfTopCap = it.maxLoadKg > 0 ? Math.max(0, it.maxLoadKg - (uz - 1) * it.unitWeight) : Infinity;
+    const belowRemCap = s.maxLoadBelow < Infinity ? Math.max(0, s.maxLoadBelow - uz * it.unitWeight) : Infinity;
+    const loadCapAbove = Math.min(selfTopCap, belowRemCap);
     const out = [];
-    if (capAbove >= 1) {
+    if (capAbove >= 1 && loadCapAbove > EPS) {
       out.push({
         x: s.x, y: s.y, z: s.z + dh, L: bl, W: bw, H: s.H - dh,
         base: it.isPallet ? 'pallet' : 'box', level: s.level + uz,
-        counts: { ...s.counts, [it.code]: newCount }, cap: capAbove, belowW: it.unitWeight,
+        counts: { ...s.counts, [it.code]: newCount }, cap: capAbove, belowW: it.unitWeight, maxLoadBelow: loadCapAbove,
       });
     }
     const frontCut = [
@@ -381,6 +394,154 @@ function packVariant(items, dims, settings, variant) {
   let limited = null;
   if (leftTotal > 0) limited = weightHit ? 'weight' : 'space';
   return { placements, limited, loadedAll: leftTotal === 0 };
+}
+
+// ------------------------------------------------------------
+// 极点法 3D 装箱求解器（Extreme-Point 3D Bin Packing）
+// 擅长异尺寸多规格混装：可充分利用 L 形/不规则残余空腔。
+// ------------------------------------------------------------
+
+function packExtremePoint(items, dims, settings, mode = 'vol') {
+  const totalDemand = items.reduce((a, it) => a + it.sku.qty, 0);
+  if (totalDemand > 200 || items.length < 2) return null;
+  const tStart = Date.now();
+
+  const gp = Math.max(0, settings.gapPart || 0);
+  const gl = Math.max(0, settings.gapLayer || 0);
+  const usePayload = settings.usePayload;
+  const payload = dims.payload;
+  const heavyBottom = settings.heavyBottom !== false;
+  const bearing = settings.bearingRatio ?? 0.6;
+
+  const ordered = [...items].sort((a, b) => {
+    if (a.loadLast !== b.loadLast) return a.loadLast ? 1 : -1;
+    if (a.mustBottom !== b.mustBottom) return a.mustBottom ? -1 : 1;
+    if (mode === 'heavy') return b.unitWeight - a.unitWeight || b.unitVol - a.unitVol;
+    if (mode === 'small') return a.unitVol - b.unitVol || b.unitWeight - a.unitWeight;
+    return b.unitVol - a.unitVol || b.unitWeight - a.unitWeight;
+  });
+
+  const placements = [];
+  const palletSeq = new Map();
+  const eps = [{ x: 0, y: 0, z: 0 }];
+  let weight = 0;
+  let weightHit = false;
+
+  const collides = (x, y, z, l, w, h) => {
+    for (let i = 0; i < placements.length; i++) {
+      const q = placements[i];
+      if (x < q.x + q.l + gp - EPS && q.x < x + l + gp - EPS &&
+          y < q.y + q.w + gp - EPS && q.y < y + w + gp - EPS &&
+          z < q.z + q.h + gl - EPS && q.z < z + h + gl - EPS) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const checkSupport = (it, x, y, z, l, w) => {
+    if (z <= EPS) return { ok: true, layer: 0, colStack: 1 };
+    if (it.mustBottom) return { ok: false, layer: 0 };
+    let contact = 0;
+    let maxBelowLayer = 0;
+    let sameSkuStack = 0;
+    for (let i = 0; i < placements.length; i++) {
+      const q = placements[i];
+      const gapZ = z - (q.z + q.h);
+      if (gapZ < -EPS || gapZ > gl + EPS) continue;
+      const ox = Math.max(0, Math.min(x + l, q.x + q.l) - Math.max(x, q.x));
+      const oy = Math.max(0, Math.min(y + w, q.y + q.w) - Math.max(y, q.y));
+      if (ox * oy <= EPS) continue;
+      if (heavyBottom && q.weight < it.unitWeight - EPS) return { ok: false, layer: 0 };
+      if (q.kind === 'pallet' && !it.isPallet) return { ok: false, layer: 0 };
+      if (q.kind === 'box' && it.isPallet) return { ok: false, layer: 0 };
+      contact += ox * oy;
+      if (q.layer + 1 > maxBelowLayer) maxBelowLayer = q.layer + 1;
+      if (q.skuCode === it.code) sameSkuStack = Math.max(sameSkuStack, (q._colStack || 1));
+    }
+    if (contact / (l * w) < bearing - EPS) return { ok: false, layer: 0 };
+    if (sameSkuStack >= it.maxStack) return { ok: false, layer: 0 };
+    return { ok: true, layer: maxBelowLayer, colStack: sameSkuStack + 1 };
+  };
+
+  const addEp = (nx, ny, nz) => {
+    if (nx < -EPS || ny < -EPS || nz < -EPS || nx >= dims.L - EPS || ny >= dims.W - EPS || nz >= dims.Hp - EPS) return;
+    for (let i = 0; i < eps.length; i++) {
+      if (Math.abs(eps[i].x - nx) < 1 && Math.abs(eps[i].y - ny) < 1 && Math.abs(eps[i].z - nz) < 1) return;
+    }
+    eps.push({ x: nx, y: ny, z: nz });
+  };
+
+  let placedTotal = 0;
+  for (const it of ordered) {
+    if (Date.now() - tStart > 45) break;
+    const topLim = it.isPallet ? dims.Hp : dims.H;
+    for (let q = 0; q < it.sku.qty; q++) {
+      if (Date.now() - tStart > 45) break;
+      if (usePayload && weight + it.unitWeight > payload + EPS) { weightHit = true; break; }
+      eps.sort((a, b) => (a.z - b.z) || (a.x - b.x) || (a.y - b.y));
+      let bestChoice = null;
+      const limitEp = Math.min(eps.length, 30);
+      for (let ei = 0; ei < limitEp; ei++) {
+        const pt = eps[ei];
+        for (const o of it.orients) {
+          if (pt.x + o.l > dims.L + EPS || pt.y + o.w > dims.W + EPS || pt.z + o.h > topLim + EPS) continue;
+          if (collides(pt.x, pt.y, pt.z, o.l, o.w, o.h)) continue;
+          const sup = checkSupport(it, pt.x, pt.y, pt.z, o.l, o.w);
+          if (!sup.ok) continue;
+          const sc = pt.z * 1e6 + pt.x * 1e3 + pt.y;
+          if (!bestChoice || sc < bestChoice.sc) {
+            bestChoice = { ei, pt, o, sup, sc };
+            if (pt.z <= EPS) break;
+          }
+        }
+        if (bestChoice && bestChoice.pt.z <= EPS) break;
+      }
+      if (!bestChoice) break;
+
+      const { pt, o, sup } = bestChoice;
+      let palletId = null;
+      if (it.isPallet) {
+        const seq = (palletSeq.get(it.code) || 0) + 1;
+        palletSeq.set(it.code, seq);
+        palletId = `${it.code}-${seq}`;
+      }
+      const p = {
+        skuCode: it.code,
+        kind: it.isPallet ? 'pallet' : 'box',
+        x: pt.x, y: pt.y, z: pt.z,
+        l: o.l, w: o.w, h: o.h,
+        layer: sup.layer,
+        orderNo: 0,
+        palletId,
+        level: it.isPallet ? sup.layer + 1 : null,
+        pieces: 1,
+        cartons: it.isPallet ? it.cartonsPerPallet : 1,
+        weight: it.unitWeight,
+        orient: orientTag(o.ax, it.unit),
+        palletH: it.isPallet ? it.sku.pallet.h : 0,
+        rotated: it.isPallet ? (o.ax[0] === 'w') : false,
+        boxH: it.isPallet ? it.sku.size.h : o.h,
+        layersOnPallet: it.palletLayout ? it.palletLayout.layersOnPallet : 1,
+        perLayer: it.palletLayout ? it.palletLayout.perLayer : 1,
+        slots: it.palletLayout ? it.palletLayout.slots : null,
+        _colStack: sup.colStack || 1,
+      };
+      placements.push(p);
+      weight += it.unitWeight;
+      placedTotal++;
+
+      addEp(pt.x + o.l + gp, pt.y, pt.z);
+      addEp(pt.x, pt.y + o.w + gp, pt.z);
+      addEp(pt.x, pt.y, pt.z + o.h + gl);
+      addEp(pt.x + o.l + gp, 0, pt.z);
+      addEp(0, pt.y + o.w + gp, pt.z);
+    }
+  }
+
+  for (const p of placements) delete p._colStack;
+  const limited = placedTotal < totalDemand ? (weightHit ? 'weight' : 'space') : null;
+  return { placements, limited, loadedAll: placedTotal === totalDemand };
 }
 
 // ------------------------------------------------------------
@@ -433,10 +594,12 @@ function summarize(cand, list, dims, container) {
   const entries = Object.entries(orientCounts).sort((a, b) => b[1] - a[1]);
   cand.orientationLabel = entries.length ? entries.map(([k, v]) => `${k} ${v}`).join(' / ') : '—';
 
-  // 纵向重心（偏柜门为正）与竖向重心（越低越稳）
-  const tw = ps.reduce((a, p) => a + weightOf(p), 0);
-  cand.cogOffset = tw > 0 ? ps.reduce((a, p) => a + weightOf(p) * (p.x + p.l / 2), 0) / tw - inner.l / 2 : 0;
-  cand.cogZ = tw > 0 ? ps.reduce((a, p) => a + weightOf(p) * (p.z + p.h / 2), 0) / tw : 0;
+  // 3D 质心、前后/左右载重分布、轴荷估算与 CTU Code 合规判定
+  cand.balance = computeBalance(ps, container || { inner, tare: 0 }, list);
+  cand.cogOffset = cand.balance.offsetX;
+  cand.cogZ = cand.balance.cog.z;
+  const vloads = computeVerticalLoads(ps, list, 0);
+  cand.maxStressRatio = vloads.maxStressRatio;
 }
 
 /** 装载顺序编号。doorSide='right' 按 x 升序；'left' 按 x 降序（整体镜像）。几何坐标一律不变。 */
@@ -446,9 +609,13 @@ function assignOrderNo(placements, doorSide) {
   order.forEach((p, i) => { p.orderNo = i + 1; });
 }
 
-/** 两个择优标准的比较器（返回负数表示 a 更优；开启重物优先放下面时同件数同体积优先重心更低者）。 */
+/** 两个择优标准的比较器（同件数同体积时优先 CTU 重心合规且重心更低）。 */
 function comparator(objective, heavyBottom = true) {
-  const tie = (a, b) => (heavyBottom ? (a.cogZ - b.cogZ) : 0) || (b.cargoWeight - a.cargoWeight);
+  const tie = (a, b) =>
+    ((b.balance?.ctuOk ? 1 : 0) - (a.balance?.ctuOk ? 1 : 0)) ||
+    (heavyBottom ? (a.cogZ - b.cogZ) : 0) ||
+    (Math.abs(a.cogOffset || 0) - Math.abs(b.cogOffset || 0)) ||
+    (b.cargoWeight - a.cargoWeight);
   if (objective === 'volume') {
     return (a, b) => (b.volumeUse - a.volumeUse) || (b.totalPieces - a.totalPieces) || tie(a, b);
   }
@@ -513,6 +680,37 @@ export function solve({ container, skus, settings }) {
         volumeUse: 0,
         palletUnits: 0,
         limitReason: res.limited,
+        blocked: false,
+        blockReason: '',
+        warnings: [],
+        tags: [],
+      };
+      summarize(cand, list, dims, c);
+      candidates.push(cand);
+    }
+    // 极点法 3D 求解器（专门针对多规格异尺寸混装的 L 形残余空腔）
+    for (const [epMode, epLabel] of [['vol', '极点法 3D·大件优先'], ['heavy', '极点法 3D·重货优先'], ['small', '极点法 3D·多件优先']]) {
+      const epRes = packExtremePoint(items, dims, s, epMode);
+      if (!epRes || !epRes.placements.length) continue;
+      assignOrderNo(epRes.placements, s.doorSide);
+      const cand = {
+        id: `ep-${epMode}`,
+        strategy: `ep-${epMode}`,
+        strategyLabel: epLabel,
+        orientationIndex: 0,
+        orientationLabel: '',
+        placements: epRes.placements,
+        layers: [],
+        totalPieces: 0,
+        cargoWeight: 0,
+        grossWeight: 0,
+        skuCounts: {},
+        stackHeight: 0,
+        remainHeight: 0,
+        floorUse: 0,
+        volumeUse: 0,
+        palletUnits: 0,
+        limitReason: epRes.limited,
         blocked: false,
         blockReason: '',
         warnings: [],
@@ -686,7 +884,13 @@ export function validateLoad({ candidate, container, skus, settings }) {
     }
   }
 
-  // 6. 载重
+  // 6. 纸箱抗压载荷校验（BCT / maxLoadKg）
+  const vloads = computeVerticalLoads(ps, list, s.gapLayer || 0);
+  for (const cr of vloads.crushed) {
+    push(`件 ${labelOf(cr.p.skuCode)} 顶面承压 ${cr.load}kg 超过抗压上限 ${cr.limit}kg`);
+  }
+
+  // 7. 载重
   if (s.usePayload) {
     const total = ps.reduce((a, p) => a + wOf(p), 0);
     if (total > c.payload + 1e-6) push(`货重 ${Math.round(total)}kg 超过可载货重 ${c.payload}kg`);

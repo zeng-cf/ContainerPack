@@ -23,4 +23,10 @@ contextBridge.exposeInMainWorld('cp', {
 
   /** 调用大模型 API 分析 Excel 前 15 行样本，返回结构化列映射 */
   aiAnalyzeSheet: (payload) => ipcRenderer.invoke('cp:ai-analyze-sheet', payload),
+
+  /** 保存 .cpkg 装柜工程文件 → 返回 { path, name } 或 null */
+  saveProject: (payload) => ipcRenderer.invoke('cp:save-project', payload),
+
+  /** 打开 .cpkg 装柜工程文件 → 返回 { path, name, text } 或 null */
+  openProject: () => ipcRenderer.invoke('cp:open-project'),
 });

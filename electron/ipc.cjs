@@ -70,6 +70,34 @@ function registerIpc(opts = {}) {
     };
   });
 
+  /** 保存 .cpkg 工程文件 */
+  ipcMain.handle('cp:save-project', async (_e, { defaultName, text, filePath } = {}) => {
+    let target = filePath || null;
+    if (!target) {
+      target = await askSave('保存装柜工程', defaultName || '装柜方案.cpkg', [
+        { name: 'ContainerPack 工程文件', extensions: ['cpkg'] }
+      ]);
+    }
+    if (!target) return null;
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, String(text || ''), 'utf8');
+    return { path: target, name: path.basename(target, '.cpkg') };
+  });
+
+  /** 打开 .cpkg 工程文件 */
+  ipcMain.handle('cp:open-project', async () => {
+    if (autoSaveDir) return null;
+    const res = await dialog.showOpenDialog(getWin(), {
+      title: '打开装柜工程 (.cpkg)',
+      filters: [{ name: 'ContainerPack 工程文件', extensions: ['cpkg'] }],
+      properties: ['openFile']
+    });
+    if (res.canceled || !res.filePaths.length) return null;
+    const filePath = res.filePaths[0];
+    const text = await fs.readFile(filePath, 'utf8');
+    return { path: filePath, name: path.basename(filePath, '.cpkg'), text };
+  });
+
   /** 单文件 HTML 报告 */
   ipcMain.handle('cp:save-report', async (_e, { defaultName, html } = {}) => {
     const target = await askSave('导出装柜报告（单文件离线）', defaultName || 'ContainerPack-装柜报告.html', [{ name: '单文件网页', extensions: ['html'] }]);

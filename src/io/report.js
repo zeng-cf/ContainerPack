@@ -156,6 +156,15 @@ function renderConclusion({ container, best, plan, settings }) {
         <div class="rp-card-big rp-card-mid">${limitReasonLabel(limitReason)}</div>
       </div>
     </div>
+    ${best?.balance && best.balance.cargoWeight > 0 ? `
+    <div style="margin-top:12px;padding:10px 14px;border:1px solid #e5e7eb;border-radius:8px;background:${best.balance.ctuOk ? '#f0fdf4' : '#fffbeb'};font-size:12.5px;display:flex;flex-wrap:wrap;gap:14px;align-items:center">
+      <strong>重心与轴荷（CTU Code）：${best.balance.ctuOk ? '合规（均衡）' : '偏载提醒'}</strong>
+      <span>3D 重心：${best.balance.cog.x}, ${best.balance.cog.y}, ${best.balance.cog.z} mm</span>
+      <span>前后载重：${(best.balance.frontPct * 100).toFixed(1)}% : ${(best.balance.rearPct * 100).toFixed(1)}%</span>
+      <span>左右载重：${(best.balance.leftPct * 100).toFixed(1)}% : ${(best.balance.rightPct * 100).toFixed(1)}%</span>
+      <span>估算前/后轴荷：${num(best.balance.frontAxleKg)} / ${num(best.balance.rearAxleKg)} kg</span>
+      ${best.balance.warnings?.length ? `<span style="color:#92400e">${esc(best.balance.warnings.join('；'))}</span>` : ''}
+    </div>` : ''}
   </section>`;
 }
 

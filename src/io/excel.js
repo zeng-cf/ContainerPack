@@ -221,6 +221,9 @@ const FIELD_RULES = {
   maxStack: {
     exact: ['maxstack', 'stack', 'layers', '可堆层数', '堆叠层数', '最大层数', '堆高限制', '限高'],
   },
+  maxLoadKg: {
+    exact: ['maxloadkg', 'maxload', 'bct', 'topload', '抗压承重', '最大承重', '顶面承重', '抗压上限', '抗压'],
+  },
   mustBottom: {
     exact: ['mustbottom', 'bottom', 'heavybottom', '必须置底', '置底', '放底层', '底层'],
   },
@@ -593,6 +596,14 @@ export async function parseSkusXLSX(arrayBuffer, opts = {}) {
         if (p.ok && Number.isInteger(p.value) && p.value >= 0) palletLayers = p.value;
       }
     }
+    let maxLoadKg = 0;
+    if (colMap.maxLoadKg !== undefined) {
+      const rawMl = String(col('maxLoadKg') ?? '').replace(/\u3000/g, '').trim();
+      if (rawMl) {
+        const p = parseNumber(rawMl);
+        if (p.ok && p.value > 0) maxLoadKg = p.value;
+      }
+    }
 
     if (rowErrors.length > 0) {
       errors.push(...rowErrors);
@@ -609,6 +620,7 @@ export async function parseSkusXLSX(arrayBuffer, opts = {}) {
       weight,
       qty,
       maxStack,
+      maxLoadKg,
       mustBottom,
       loadLast,
       palletized,

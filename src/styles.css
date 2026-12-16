@@ -412,6 +412,29 @@ select:focus,
 #stage3d { position: absolute; inset: 0; }
 #stage3d canvas { display: block; }
 
+/* ---------- 重心与轴荷合规校验 ---------- */
+#balance-panel { order: 2; }
+.bal-pill {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+.bal-pill.ok { background: #dcfce7; color: #166534; }
+.bal-pill.warn { background: #fef3c7; color: #92400e; }
+.bal-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+.bal-item {
+  background: var(--soft);
+  border-radius: var(--input-radius);
+  padding: 7px 10px;
+}
+.bal-k { font-size: 11px; color: var(--muted); }
+.bal-v { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
+
 /* ---------- 托盘位置明细 ---------- */
 #pallet-panel { order: 3; }
 
@@ -513,12 +536,12 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .sku-field.f-size { flex: 1 1 64px; min-width: 64px; }
 .sku-field.f-num { flex: 1 1 56px; min-width: 56px; }
 
-/* 行3：可堆层数 / 必须置底 / 最后放 / 托盘化 */
+/* 行3：可堆层数 / 抗压上限 / 必须置底 / 最后放 / 托盘化 */
 .sku-row.r3 {
   display: grid;
-  grid-template-columns: 64px auto auto auto;
+  grid-template-columns: 58px 58px auto auto auto;
   align-items: end;
-  column-gap: 8px;
+  column-gap: 6px;
 }
 
 /* 行4：托盘自定义尺寸与自重（勾选托盘化后显示） */

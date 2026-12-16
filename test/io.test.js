@@ -16,6 +16,7 @@ import {
   ensureCoreReady,
 } from '../src/io/excel.js';
 import { analyzeWorkbookLocal } from '../src/io/import-agent.js';
+import { serializeProject, parseProject } from '../src/io/project.js';
 import { buildReportHTML, ensureCoreReady as ensureReportCoreReady } from '../src/io/report.js';
 import { normalizeSkus } from '../src/core/cargo.js';
 
@@ -161,6 +162,24 @@ console.log('✓ 导入解析：正确行通过、序号/料号列静默忽略�
   assert.equal(ag.parsed.skus[0].qty, 50, '箱数须识别为 CTNS=50 而非 QTY=5000');
   assert.equal(ag.parsed.skus[0].weight, 8.2, '单重须识别为 G.W.=8.2 而非 T.G.W=410');
   console.log('✓ 智能导入 Agent：外贸 Delivery Plan（跳过示例表/抬头/求和行 + cm→mm + CTNS/GW 交叉验算）全部通过');
+}
+
+// .cpkg 工程文件往返序列化测试
+{
+  const text = serializeProject({
+    name: '测试工程',
+    container: { id: '40HQ' },
+    skus: [{ name: '测试箱', l: 600, w: 400, h: 400, weight: 15, qty: 50, maxLoadKg: 60, loadLast: true }],
+    settings: { mixPallet: false, heavyBottom: true },
+  });
+  const res = parseProject(text);
+  assert.equal(res.ok, true, '.cpkg 解析应成功');
+  assert.equal(res.project.name, '测试工程');
+  assert.equal(res.project.skus.length, 1);
+  assert.equal(res.project.skus[0].maxLoadKg, 60);
+  assert.equal(res.project.skus[0].loadLast, true);
+  assert.equal(parseProject('{"bad":1}').ok, false, '非法 JSON 必须拒绝');
+  console.log('✓ 工程文件（.cpkg）：往返序列化与格式校验全部通过');
 }
 
 // ─────────────────────────── 2. 模板模型 ───────────────────────────

@@ -439,6 +439,54 @@ const c40HQ = normalizeContainer({ id: '40HQ' });
 }
 
 // ------------------------------------------------------------
+// M6：纸箱抗压载荷校验（BCT / maxLoadKg）→ 顶面承压不超过上限，不压垮底箱
+// ------------------------------------------------------------
+{
+  // 单箱重 20kg，顶面安全抗压上限 45kg → 最多叠 3 层（底箱承压 40kg ≤ 45kg，4 层会达 60kg 超限）
+  const bctSku = normalizeSkus([{
+    name: '薄纸箱', l: 600, w: 400, h: 400, weight: 20, qty: 200,
+    maxStack: 10, maxLoadKg: 45,
+  }]);
+  const sol = solve({ container: c20, skus: bctSku, settings: {} });
+  const best = sol.best;
+  const v = validateLoad({ candidate: best, container: c20, skus: bctSku, settings: {} });
+  const maxLayer = best.layers.length;
+  const pass = v.ok && maxLayer <= 3 && best.maxStressRatio <= 1.001;
+  record('M6', '纸箱抗压上限（BCT / maxLoadKg）', pass,
+    `实际叠层=${maxLayer}（上限3层） 最大负荷比=${(best.maxStressRatio * 100).toFixed(0)}% ok=${v.ok}`);
+}
+
+// ------------------------------------------------------------
+// M7：3D 质心与 CTU Code 轴荷分配校验
+// ------------------------------------------------------------
+{
+  const sol = solve({ container: c20, skus: [skuA1], settings: {} });
+  const bal = sol.best.balance;
+  const pass = !!bal && bal.ctuOk && bal.frontAxleKg > 0 && bal.rearAxleKg > 0 &&
+    Math.abs(bal.frontPct + bal.rearPct - 1) < 1e-4 &&
+    Math.abs(bal.leftPct + bal.rightPct - 1) < 1e-4;
+  record('M7', '3D 质心与 CTU 轴荷校验', pass,
+    `重心=(${bal.cog.x},${bal.cog.y},${bal.cog.z}) 前后=${(bal.frontPct * 100).toFixed(1)}%:${(bal.rearPct * 100).toFixed(1)}% 轴荷=${bal.frontAxleKg}/${bal.rearAxleKg}kg CTU=${bal.ctuOk}`);
+}
+
+// ------------------------------------------------------------
+// M8：极点法 3D 求解器（Extreme-Point）参与异尺寸混装求解且 0 重叠 0 越界
+// ------------------------------------------------------------
+{
+  const hetero = normalizeSkus([
+    { name: '长条箱', l: 1100, w: 450, h: 380, weight: 25, qty: 10, maxStack: 4 },
+    { name: '大方箱', l: 750, w: 700, h: 500, weight: 30, qty: 8, maxStack: 3 },
+    { name: '小方箱', l: 380, w: 320, h: 280, weight: 6, qty: 30, maxStack: 6 },
+  ]);
+  const sol = solve({ container: c20, skus: hetero, settings: {} });
+  const epCand = sol.candidates.find((c) => String(c.strategy).startsWith('ep-'));
+  const v = validateLoad({ candidate: sol.best, container: c20, skus: hetero, settings: {} });
+  const pass = !!epCand && !epCand.blocked && v.ok && sol.best.totalPieces === 48;
+  record('M8', '极点法 3D 求解器（异尺寸混装）', pass,
+    `极点候选=${epCand ? `${epCand.strategy}:${epCand.totalPieces}件` : '无'} 最优=${sol.best.strategy}:${sol.best.totalPieces}/48件 ok=${v.ok}`);
+}
+
+// ------------------------------------------------------------
 // 汇总
 // ------------------------------------------------------------
 const failed = results.filter((r) => !r.pass);

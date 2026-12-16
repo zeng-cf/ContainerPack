@@ -90,12 +90,14 @@
     <!-- 右侧主区 -->
     <main id="main">
       <div id="toolbar">
-        <div class="toolbar-title">装柜方案</div>
+        <div class="toolbar-title">装柜方案 <span id="project-badge" class="muted" style="font-weight:400;font-size:12px"></span></div>
         <div class="toolbar-actions">
           <button id="btn-run-top" class="btn-green" type="button">自动计算装柜</button>
+          <button id="btn-open-proj" class="btn-ghost" type="button" title="打开 .cpkg 工程 (Ctrl+O)">打开工程</button>
+          <button id="btn-save-proj" class="btn-ghost" type="button" title="保存 .cpkg 工程 (Ctrl+S)">保存工程</button>
           <button id="btn-ai-config" class="btn-ghost" type="button">AI 设置</button>
           <button id="btn-help" class="btn-ghost" type="button">使用说明</button>
-          <button id="btn-export-list" class="btn-ghost" type="button">导出装柜清单 Excel</button>
+          <button id="btn-export-list" class="btn-ghost" type="button">导出清单 Excel</button>
           <button id="btn-export-report" class="btn-ghost" type="button">导出报告</button>
         </div>
       </div>
@@ -179,6 +181,15 @@
           <canvas id="canvas-side" class="view-canvas" hidden></canvas>
           <div id="stage3d"></div>
         </div>
+      </section>
+
+      <section id="balance-panel" class="card" hidden>
+        <header class="card-head">
+          <h2>重心与轴荷合规校验（CTU Code）</h2>
+          <span id="bal-status" class="bal-pill"></span>
+        </header>
+        <div id="bal-grid" class="bal-grid"></div>
+        <div id="bal-warn" class="note-amber" hidden></div>
       </section>
 
       <section id="pallet-panel" class="card" hidden>

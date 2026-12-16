@@ -242,6 +242,8 @@ export function normalizeSku(sku, index = 0) {
   // maxStack：1 = 不可叠；0 / 缺省视为不限层（给一个足够大的层数，实际再受净高约束）
   const rawStack = num(raw.maxStack ?? raw.MaxStack, 0);
   const maxStack = rawStack <= 0 ? 999 : Math.max(1, Math.floor(rawStack));
+  const rawMaxLoad = num(raw.maxLoadKg ?? raw.MaxLoad_kg ?? raw.bct, 0);
+  const maxLoadKg = rawMaxLoad > 0 ? rawMaxLoad : 0; // 0 = 不限；>0 表示箱顶安全抗压载荷(kg)
   const mustBottom = parseBool(raw.mustBottom ?? raw.MustBottom);
   const loadLast = parseBool(raw.loadLast ?? raw.LoadLast);
   const palletized = parseBool(raw.palletized ?? raw.Palletized);
@@ -264,6 +266,7 @@ export function normalizeSku(sku, index = 0) {
     weight,
     qty,
     maxStack,
+    maxLoadKg,
     mustBottom,
     loadLast,
     palletized,
