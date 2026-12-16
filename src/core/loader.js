@@ -397,33 +397,33 @@ function packVariant(items, dims, settings, variant) {
 }
 
 // ------------------------------------------------------------
-// 极点法 3D 装箱求解器（Extreme-Point 3D Bin Packing）
-// 擅长异尺寸多规格混装：可充分利用 L 形/不规则残余空腔。
+// 多起点极点法 3D 装箱求解器（Multi-Start Extreme-Point 3D Bin Packing）
+// 16 轮确定性多起点重启（3 轮规则排序 + 13 轮固定种子随机扰动），实时清理死极点并做
+// 6 向面投影，充分利用异尺寸多规格混装产生的 L 形/不规则残余空腔。
 // ------------------------------------------------------------
 
-function packExtremePoint(items, dims, settings, mode = 'vol') {
-  const totalDemand = items.reduce((a, it) => a + it.sku.qty, 0);
-  if (totalDemand > 200 || items.length < 2) return null;
-  const tStart = Date.now();
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
+function runSingleExtremePoint(ordered, dims, settings, rng, deadline) {
   const gp = Math.max(0, settings.gapPart || 0);
   const gl = Math.max(0, settings.gapLayer || 0);
   const usePayload = settings.usePayload;
   const payload = dims.payload;
   const heavyBottom = settings.heavyBottom !== false;
   const bearing = settings.bearingRatio ?? 0.6;
-
-  const ordered = [...items].sort((a, b) => {
-    if (a.loadLast !== b.loadLast) return a.loadLast ? 1 : -1;
-    if (a.mustBottom !== b.mustBottom) return a.mustBottom ? -1 : 1;
-    if (mode === 'heavy') return b.unitWeight - a.unitWeight || b.unitVol - a.unitVol;
-    if (mode === 'small') return a.unitVol - b.unitVol || b.unitWeight - a.unitWeight;
-    return b.unitVol - a.unitVol || b.unitWeight - a.unitWeight;
-  });
+  const totalDemand = ordered.reduce((a, it) => a + it.sku.qty, 0);
 
   const placements = [];
   const palletSeq = new Map();
-  const eps = [{ x: 0, y: 0, z: 0 }];
+  let eps = [{ x: 0, y: 0, z: 0 }];
   let weight = 0;
   let weightHit = false;
 
@@ -433,6 +433,18 @@ function packExtremePoint(items, dims, settings, mode = 'vol') {
       if (x < q.x + q.l + gp - EPS && q.x < x + l + gp - EPS &&
           y < q.y + q.w + gp - EPS && q.y < y + w + gp - EPS &&
           z < q.z + q.h + gl - EPS && q.z < z + h + gl - EPS) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const pointOccupied = (pt) => {
+    for (let i = 0; i < placements.length; i++) {
+      const q = placements[i];
+      if (pt.x >= q.x - EPS && pt.x < q.x + q.l - EPS &&
+          pt.y >= q.y - EPS && pt.y < q.y + q.w - EPS &&
+          pt.z >= q.z - EPS && pt.z < q.z + q.h - EPS) {
         return true;
       }
     }
@@ -473,33 +485,43 @@ function packExtremePoint(items, dims, settings, mode = 'vol') {
   };
 
   let placedTotal = 0;
+  let normalMaxEndX = 0;
   for (const it of ordered) {
-    if (Date.now() - tStart > 45) break;
+    if (Date.now() > deadline) break;
     const topLim = it.isPallet ? dims.Hp : dims.H;
+    // 随机扰动轮允许打乱姿态顺序
+    const orients = rng ? [...it.orients].sort(() => rng() - 0.5) : it.orients;
     for (let q = 0; q < it.sku.qty; q++) {
-      if (Date.now() - tStart > 45) break;
+      if (Date.now() > deadline) break;
       if (usePayload && weight + it.unitWeight > payload + EPS) { weightHit = true; break; }
+
+      // 清理已被占用的死极点，按 z -> x -> y 排序
+      eps = eps.filter((pt) => !pointOccupied(pt));
       eps.sort((a, b) => (a.z - b.z) || (a.x - b.x) || (a.y - b.y));
+
       let bestChoice = null;
-      const limitEp = Math.min(eps.length, 30);
+      const limitEp = Math.min(eps.length, 80);
       for (let ei = 0; ei < limitEp; ei++) {
         const pt = eps[ei];
-        for (const o of it.orients) {
+        if (it.loadLast && pt.x < normalMaxEndX - EPS) continue;
+        for (const o of orients) {
           if (pt.x + o.l > dims.L + EPS || pt.y + o.w > dims.W + EPS || pt.z + o.h > topLim + EPS) continue;
           if (collides(pt.x, pt.y, pt.z, o.l, o.w, o.h)) continue;
           const sup = checkSupport(it, pt.x, pt.y, pt.z, o.l, o.w);
           if (!sup.ok) continue;
-          const sc = pt.z * 1e6 + pt.x * 1e3 + pt.y;
+          // Best-Fit：优先靠底(z)、靠柜头(x)、贴壁(y)，同位优先更扁(h小)以留出上方空间
+          const sc = pt.z * 1e7 + pt.x * 1e4 + pt.y * 10 + o.h * 0.001;
           if (!bestChoice || sc < bestChoice.sc) {
             bestChoice = { ei, pt, o, sup, sc };
-            if (pt.z <= EPS) break;
           }
         }
-        if (bestChoice && bestChoice.pt.z <= EPS) break;
+        if (bestChoice && bestChoice.pt.z <= EPS && pt.z > EPS) break;
       }
       if (!bestChoice) break;
 
-      const { pt, o, sup } = bestChoice;
+      const { ei, pt, o, sup } = bestChoice;
+      eps.splice(ei, 1);
+
       let palletId = null;
       if (it.isPallet) {
         const seq = (palletSeq.get(it.code) || 0) + 1;
@@ -528,20 +550,64 @@ function packExtremePoint(items, dims, settings, mode = 'vol') {
         _colStack: sup.colStack || 1,
       };
       placements.push(p);
+      if (!it.loadLast && pt.x + o.l > normalMaxEndX) normalMaxEndX = pt.x + o.l;
       weight += it.unitWeight;
       placedTotal++;
 
+      // 基础 3 极点 + 贴壁/贴地投影极点
       addEp(pt.x + o.l + gp, pt.y, pt.z);
       addEp(pt.x, pt.y + o.w + gp, pt.z);
       addEp(pt.x, pt.y, pt.z + o.h + gl);
       addEp(pt.x + o.l + gp, 0, pt.z);
       addEp(0, pt.y + o.w + gp, pt.z);
+      addEp(pt.x + o.l + gp, pt.y, 0);
+      addEp(pt.x, pt.y + o.w + gp, 0);
     }
   }
 
   for (const p of placements) delete p._colStack;
+  const vol = placements.reduce((a, p) => a + p.l * p.w * p.h, 0);
   const limited = placedTotal < totalDemand ? (weightHit ? 'weight' : 'space') : null;
-  return { placements, limited, loadedAll: placedTotal === totalDemand };
+  return { placements, limited, loadedAll: placedTotal === totalDemand, count: placedTotal, vol };
+}
+
+function packExtremePointMulti(items, dims, settings, rounds = 16) {
+  const totalDemand = items.reduce((a, it) => a + it.sku.qty, 0);
+  if (totalDemand > 220 || items.length < 2) return null;
+
+  const deadline = Date.now() + 140; // 总时间预算 140ms
+  const normal = items.filter((it) => !it.loadLast);
+  const last = items.filter((it) => it.loadLast);
+  const sortGroup = (arr, fn) => [...arr].sort((a, b) => (a.mustBottom !== b.mustBottom ? (a.mustBottom ? -1 : 1) : fn(a, b)));
+
+  const schedules = [
+    [...sortGroup(normal, (a, b) => b.unitVol - a.unitVol), ...sortGroup(last, (a, b) => b.unitVol - a.unitVol)],
+    [...sortGroup(normal, (a, b) => b.unitWeight - a.unitWeight), ...sortGroup(last, (a, b) => b.unitWeight - a.unitWeight)],
+    [...sortGroup(normal, (a, b) => a.unitVol - b.unitVol), ...sortGroup(last, (a, b) => a.unitVol - b.unitVol)],
+  ];
+  const rng = mulberry32(20261216);
+  const shuffle = (arr) => {
+    const a = [...arr];
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  };
+  for (let r = schedules.length; r < rounds; r++) {
+    schedules.push([...shuffle(normal), ...shuffle(last)]);
+  }
+
+  let best = null;
+  for (let r = 0; r < schedules.length; r++) {
+    if (Date.now() > deadline) break;
+    const res = runSingleExtremePoint(schedules[r], dims, settings, r >= 3 ? rng : null, deadline);
+    if (!best || res.count > best.count || (res.count === best.count && res.vol > best.vol)) {
+      best = res;
+    }
+    if (best.loadedAll) break;
+  }
+  return best;
 }
 
 // ------------------------------------------------------------
@@ -688,15 +754,14 @@ export function solve({ container, skus, settings }) {
       summarize(cand, list, dims, c);
       candidates.push(cand);
     }
-    // 极点法 3D 求解器（专门针对多规格异尺寸混装的 L 形残余空腔）
-    for (const [epMode, epLabel] of [['vol', '极点法 3D·大件优先'], ['heavy', '极点法 3D·重货优先'], ['small', '极点法 3D·多件优先']]) {
-      const epRes = packExtremePoint(items, dims, s, epMode);
-      if (!epRes || !epRes.placements.length) continue;
+    // 多起点极点法 3D 求解器（16 轮随机重启择优，专门针对多规格异尺寸混装）
+    const epRes = packExtremePointMulti(items, dims, s, 16);
+    if (epRes && epRes.placements.length) {
       assignOrderNo(epRes.placements, s.doorSide);
       const cand = {
-        id: `ep-${epMode}`,
-        strategy: `ep-${epMode}`,
-        strategyLabel: epLabel,
+        id: 'ep-multi',
+        strategy: 'ep-multi',
+        strategyLabel: '极点法 3D（16 轮多起点）',
         orientationIndex: 0,
         orientationLabel: '',
         placements: epRes.placements,

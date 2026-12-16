@@ -479,11 +479,11 @@ const c40HQ = normalizeContainer({ id: '40HQ' });
     { name: '小方箱', l: 380, w: 320, h: 280, weight: 6, qty: 30, maxStack: 6 },
   ]);
   const sol = solve({ container: c20, skus: hetero, settings: {} });
-  const epCand = sol.candidates.find((c) => String(c.strategy).startsWith('ep-'));
-  const v = validateLoad({ candidate: sol.best, container: c20, skus: hetero, settings: {} });
-  const pass = !!epCand && !epCand.blocked && v.ok && sol.best.totalPieces === 48;
-  record('M8', '极点法 3D 求解器（异尺寸混装）', pass,
-    `极点候选=${epCand ? `${epCand.strategy}:${epCand.totalPieces}件` : '无'} 最优=${sol.best.strategy}:${sol.best.totalPieces}/48件 ok=${v.ok}`);
+  const epCand = sol.candidates.find((c) => c.strategy === 'ep-multi');
+  const v = validateLoad({ candidate: epCand, container: c20, skus: hetero, settings: {} });
+  const pass = !!epCand && !epCand.blocked && v.ok && epCand.totalPieces === 48;
+  record('M8', '多起点极点法 3D 求解器（异尺寸混装 48/48）', pass,
+    `极点候选=${epCand ? `${epCand.strategy}:${epCand.totalPieces}/48件` : '无'} 最优=${sol.best.strategy}:${sol.best.totalPieces}/48件 ok=${v.ok}`);
 }
 
 // ------------------------------------------------------------
