@@ -12,6 +12,11 @@ const fs = require('node:fs');
 const { execFileSync } = require('node:child_process');
 const { installProcessGuards } = require('../electron/process-guard.cjs');
 
+// CI 无 GPU 环境下显式启用 SwiftShader 软件 WebGL，消除 Chromium 弃用回退告警
+if (process.env.CI) {
+  app.commandLine.appendSwitch('enable-unsafe-swiftshader');
+}
+
 // 必须最靠前：管道 EPIPE 吞掉 + 未捕获异常落盘不弹框（否则自动化会卡在模态 Error 窗口）
 const guard = installProcessGuards({
   logDir: path.join(process.env.APPDATA || '', 'ContainerPack', 'logs'),
@@ -220,7 +225,8 @@ async function main() {
     width: 1600, height: 1000, show: true, backgroundColor: '#f7f7f8',
     webPreferences: {
       preload: path.join(ROOT, 'electron', 'preload.cjs'),
-      contextIsolation: true, nodeIntegration: false, sandbox: false
+      contextIsolation: true, nodeIntegration: false, sandbox: false,
+      backgroundThrottling: false
     }
   });
   win.showInactive();
@@ -707,8 +713,9 @@ async function main() {
     const counts3 = JSON.parse(await exec(`JSON.stringify((window.__containerpack.placements() || []).reduce((a, p) => { a[p.skuCode] = (a[p.skuCode] || 0) + 1; return a }, {}))`));
     const zeroPieces = counts3['u3'] || 0;
     await clickCard(2);
-    await shot('A13-3-点柜内0件规格');
+    // 在截屏 I/O 之前立刻读取 toast：软件渲染 CI 上 shot() 可能超过 3.6s 导致 toast 自动消失
     const toastText = await exec(`(() => { const t = document.getElementById('toast'); return t && !t.hidden ? String(t.textContent || '').trim() : ''; })()`);
+    await shot('A13-3-点柜内0件规格');
     const cs3 = await cardSwatches();
     const p3 = await pixelHist(['top']);
     const g3 = findNear(p3.top, '#d1d5db', 6, 2000);
