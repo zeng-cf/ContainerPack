@@ -8,6 +8,7 @@ import './guard.mjs'; // 管道兜底：EPIPE 吞掉，避免读端关闭时脚�
 import { solve, validateLoad, plan } from '../src/core/loader.js';
 import { normalizeContainer } from '../src/core/containers.js';
 import { normalizeSkus } from '../src/core/cargo.js';
+import { computeBalance } from '../src/core/physics.js';
 import { colorMap, colorForUid } from '../src/core/colors.js';
 
 const results = [];
@@ -535,6 +536,30 @@ const c40HQ = normalizeContainer({ id: '40HQ' });
   const pass = detDefault && detExtreme && v.ok && e1.totalPieces >= d1.totalPieces;
   record('M10', '极点法默认(16轮)与极限模式(epExtreme 64轮)可复现', pass,
     `默认可复现=${detDefault}(${d1?.totalPieces}件) 极限可复现=${detExtreme}(${e1?.totalPieces}件/${e1?.strategyLabel}) ok=${v.ok}`);
+}
+
+{
+  const base = { l: 1900, w: 1900, h: 1900, qty: 1, maxStack: 2 };
+  const skus = normalizeSkus([
+    { ...base, name: '重箱', weight: 150 },
+    { ...base, name: '轻箱', weight: 10 },
+    { name: '急件', l: 480, w: 480, h: 480, qty: 1, weight: 5, loadLast: true },
+  ]);
+  const input = { container: c20, skus, settings: { topReserve: 0 } };
+  const wall = solve(input).candidates.find((candidate) => candidate.strategy === 'wall');
+  const [heavy, light, urgent] = skus.map((sku) => wall?.placements.find((item) => item.skuCode === sku.code));
+  const trial = [
+    { ...light, x: 0 },
+    { ...heavy, x: base.l, y: c20.inner.w - base.w },
+    { ...urgent, x: 2 * base.l },
+  ];
+  const balanced = computeBalance(trial, c20, skus).ctuOk;
+  const check = validateLoad({ ...input, candidate: { placements: trial } });
+  const unsupported = !check.ok && check.errors.some((error) => error.includes('无支撑'));
+  const retained = validateLoad({ ...input, candidate: wall }).ok && !wall.balance.ctuOk &&
+    heavy?.x === 0 && light?.x === base.l && urgent?.x === 0 && urgent.z === base.h;
+  record('M11', '重排后急件悬空，即使重心改善也保留原墙式方案', balanced && unsupported && retained,
+    `重排CTU=${balanced} 重排无支撑=${unsupported} 保留原方案=${retained}`);
 }
 
 // ------------------------------------------------------------
